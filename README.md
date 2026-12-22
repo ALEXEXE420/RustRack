@@ -17,7 +17,8 @@ eigene Accounts, die zum Beispiel nur einen Spieleserver neu starten dürfen.
 
 ## Loslegen
 
-1. RustRack bauen (siehe unten) und `dist\RustRack.exe` starten. Eine Installation ist nicht nötig.
+1. `RustRack-windows-x86_64.exe` von den [Releases](https://github.com/ALEXEXE420/RustRack/releases/latest) laden und starten.
+   Eine Installation ist nicht nötig. (Selbst bauen: siehe unten.)
 2. Mit dem **+** einen Server anlegen: Adresse, Benutzer und Passwort oder SSH-Schlüssel.
 3. Beim ersten Verbinden den Fingerabdruck des Servers bestätigen.
 4. Den Agent einrichten lassen oder ohne Agent weitermachen.
