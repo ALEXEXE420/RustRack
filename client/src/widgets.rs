@@ -1,5 +1,6 @@
 //! Kleine Bausteine im Stil des Datei-Explorers: Kapsel-Knöpfe, Schalter, Karten.
 
+use crate::lang::t;
 use crate::link::Link;
 use crate::theme::Palette;
 use gpui_kit::assets::IconName as L;
@@ -109,7 +110,7 @@ pub fn pill(id: impl Into<ElementId>, text: impl Into<SharedString>, on: bool, p
 
 /// Längerer Text zum Lesen, z. B. ein Protokoll
 pub fn log_box(id: &'static str, text: SharedString, p: &Palette) -> Stateful<Div> {
-    let text = if text.trim().is_empty() { "Keine Ausgabe".into() } else { text };
+    let text = if text.trim().is_empty() { t("Keine Ausgabe").into() } else { text };
     div()
         .id(id)
         .flex_1()
@@ -135,7 +136,7 @@ pub fn ask<V: 'static>(
 ) {
     let rx = link.spawn(|l| async move { l.ask(op).await });
     cx.spawn_in(window, async move |this, cx| {
-        let r = rx.await.unwrap_or_else(|_| Err("abgebrochen".into()));
+        let r = rx.await.unwrap_or_else(|_| Err(t("abgebrochen").into()));
         let _ = this.update_in(cx, |v, window, cx| {
             done(v, r, window, cx);
             cx.notify();

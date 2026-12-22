@@ -29,3 +29,6 @@ flate2 = "1.1"
 [target.'cfg(windows)'.dependencies]
 rf-glass.workspace = true
 windows.workspace = true
+
+[build-dependencies]
+embed-resource = "3"

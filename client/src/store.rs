@@ -53,7 +53,7 @@ pub fn host_id(host: &str, port: u16) -> String {
 }
 
 /// Ordner für Einstellungen; `RUSTRACK_CONFIG_DIR` nimmt einen anderen (zum Ausprobieren).
-fn dir() -> Result<PathBuf> {
+pub fn dir() -> Result<PathBuf> {
     if let Some(d) = std::env::var_os("RUSTRACK_CONFIG_DIR") {
         return Ok(d.into());
     }

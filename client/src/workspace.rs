@@ -1,5 +1,6 @@
 //! Arbeitsfläche eines verbundenen Servers: die Reiter. Was der Account nicht darf, fehlt.
 
+use crate::lang::t;
 use crate::accounts::Accounts;
 use crate::consoles::{self, Consoles};
 use crate::files::{Files, OpenTerminal, ToAutostart};
@@ -9,7 +10,7 @@ use crate::services::Services;
 use crate::tasks::Tasks;
 use crate::theme::Palette;
 use gpui_kit::assets::IconName as L;
-use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
+use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use rustrack_shared::Snapshot;
@@ -28,12 +29,12 @@ pub enum Tab {
 impl Tab {
     fn look(self) -> (L, &'static str) {
         match self {
-            Tab::Tasks => (L::Activity, "Tasks"),
+            Tab::Tasks => (L::Activity, t("Tasks")),
             Tab::Services => (L::Cog, "Autostart"),
-            Tab::Console => (L::SquareTerminal, "Konsole"),
-            Tab::Files => (L::Folder, "Dateien"),
-            Tab::Screen => (L::Monitor, "Bildschirm"),
-            Tab::Accounts => (L::Users, "Accounts"),
+            Tab::Console => (L::SquareTerminal, t("Konsole")),
+            Tab::Files => (L::Folder, t("Dateien")),
+            Tab::Screen => (L::Monitor, t("Bildschirm")),
+            Tab::Accounts => (L::Users, t("Accounts")),
         }
     }
 }
@@ -124,7 +125,7 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = Palette::new(cx.theme().mode.is_dark(), true);
+        let p = Palette::current(cx);
         let tabs = self.tabs().into_iter().enumerate().map(|(i, tab)| {
             let ((icon, label), on, hover) = (tab.look(), tab == self.tab, p.hover);
             h_flex()

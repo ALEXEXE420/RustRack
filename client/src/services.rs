@@ -1,5 +1,7 @@
 //! Reiter „Autostart“: Dienste ansehen und steuern, eigene Dienste (z. B. Spieleserver) anlegen, freigegebene Skripte starten.
 
+use crate::lang::{english, t, tr};
+use crate::tf;
 use crate::connect::quote;
 use crate::format;
 use crate::link::Link;
@@ -8,7 +10,7 @@ use crate::widgets::{Kind, ask, button, field, icon_button, label_switch, log_bo
 use gpui_kit::assets::IconName as L;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::scroll::Scrollbar;
-use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
+use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use rustrack_shared::services::{Action, Service, Spec};
@@ -39,9 +41,9 @@ impl Group {
 
     fn text(self) -> (&'static str, &'static str) {
         match self {
-            Group::On => ("Autostart an", "starten beim Hochfahren des Servers"),
-            Group::Off => ("Autostart aus", "lassen sich einschalten"),
-            Group::Fixed => ("Ohne Schalter", "startet das System bei Bedarf, oder sie sind gesperrt"),
+            Group::On => (t("Autostart an"), t("starten beim Hochfahren des Servers")),
+            Group::Off => (t("Autostart aus"), t("lassen sich einschalten")),
+            Group::Fixed => (t("Ohne Schalter"), t("startet das System bei Bedarf, oder sie sind gesperrt")),
         }
     }
 }
@@ -71,11 +73,11 @@ fn layout(all: &[Service], needle: &str, closed: &HashSet<Group>) -> Vec<Row> {
 /// Warum ein Dienst keinen Schalter hat
 fn fixed_state(state: &str) -> &str {
     match state {
-        "static" => "bei Bedarf",
-        "masked" | "masked-runtime" => "gesperrt",
-        "indirect" => "indirekt",
-        "generated" | "transient" => "automatisch",
-        "alias" => "Zweitname",
+        "static" => t("bei Bedarf"),
+        "masked" | "masked-runtime" => t("gesperrt"),
+        "indirect" => t("indirekt"),
+        "generated" | "transient" => t("automatisch"),
+        "alias" => t("Zweitname"),
         "" => "–",
         other => other,
     }
@@ -94,7 +96,7 @@ pub fn spec_for(dir: &str, file: &str, executable: bool, user: &str) -> (Spec, O
         _ => "",
     };
     let hint = (with.is_empty() && !executable)
-        .then(|| format!("„{file}“ ist nicht als ausführbar markiert und startet so vielleicht nicht. In der Hauptkonsole hilft: cd {} && chmod +x {path}", quote(dir)));
+        .then(|| tf!("„{}“ ist nicht als ausführbar markiert und startet so vielleicht nicht. In der Hauptkonsole hilft: cd {} && chmod +x {}", file, quote(dir), path));
     // „start.sh“ sagt nichts aus, der Ordner darum meist schon
     let folder = dir.rsplit('/').next().unwrap_or("");
     let vague = ["start", "run", "server", "launch", "main", "index", "app"].iter().any(|v| stem.to_lowercase().starts_with(v));
@@ -138,6 +140,8 @@ enum Confirm {
 
 pub struct Services {
     link: Link,
+    /// Sprache, in der der Hinweis im Suchfeld gerade steht
+    english: bool,
     all: Vec<Service>,
     shown: Vec<Row>,
     closed: HashSet<Group>,
@@ -155,7 +159,7 @@ pub struct Services {
 
 impl Services {
     pub fn new(link: Link, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Dienst suchen"));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder(t("Dienst suchen")));
         let _sub = cx.subscribe(&search, |this, _, ev: &InputEvent, cx| {
             if let InputEvent::Change = ev {
                 this.filter(cx);
@@ -185,6 +189,7 @@ impl Services {
             scripts: vec![],
             loaded: false,
             visible: true,
+            english: english(),
             search,
             pending: HashSet::new(),
             confirm: None,
@@ -265,11 +270,11 @@ impl Services {
         };
         self.page = Page::Form(Form {
             existing,
-            name: input(&s.name, "z. B. minecraft"),
-            description: input(&s.description, "z. B. Minecraft-Server"),
-            command: input(&s.command, "z. B. java -Xmx4G -jar server.jar nogui"),
-            folder: input(&s.folder, "z. B. /home/steam/minecraft"),
-            user: input(&s.user, "Linux-User"),
+            name: input(&s.name, t("z. B. minecraft")),
+            description: input(&s.description, t("z. B. Minecraft-Server")),
+            command: input(&s.command, t("z. B. java -Xmx4G -jar server.jar nogui")),
+            folder: input(&s.folder, t("z. B. /home/steam/minecraft")),
+            user: input(&s.user, t("Linux-User")),
             restart: s.restart,
             autostart: s.autostart,
             start_now: !existing,
@@ -294,8 +299,8 @@ impl Services {
         };
         let taken = !f.existing && self.all.iter().any(|s| s.unit == spec.unit());
         // Ohne die Liste ließe sich nicht erkennen, dass ein vorhandener Dienst ersetzt würde
-        let early = (!f.existing && !self.loaded).then(|| "Die Dienste werden noch gelesen. Bitte gleich noch einmal speichern.".to_string());
-        if let Some(e) = spec.check().err().or(early).or(taken.then(|| "Einen Dienst mit diesem Namen gibt es schon.".into())) {
+        let early = (!f.existing && !self.loaded).then(|| t("Die Dienste werden noch gelesen. Bitte gleich noch einmal speichern.").to_string());
+        if let Some(e) = spec.check().err().or(early).or(taken.then(|| t("Einen Dienst mit diesem Namen gibt es schon.").into())) {
             f.error = Some(e.into());
             cx.notify();
             return;
@@ -308,7 +313,7 @@ impl Services {
             if start { l.ask(Op::ServiceAction { unit, action: Action::Restart }).await } else { Ok(Reply::Done) }
         });
         cx.spawn_in(window, async move |this, cx| {
-            let r = rx.await.unwrap_or_else(|_| Err("abgebrochen".into()));
+            let r = rx.await.unwrap_or_else(|_| Err(t("abgebrochen").into()));
             let _ = this.update_in(cx, |this, window, cx| {
                 match (r, &mut this.page) {
                     (Err(e), Page::Form(f)) => (f.busy, f.error) = (false, Some(e.into())),
@@ -360,11 +365,11 @@ impl Services {
             };
             let (unit, busy, may) = (s.unit.clone(), self.pending.contains(&s.unit), rights.services.allows(&s.unit));
             let (dot, state) = match s.active.as_str() {
-                "active" => (p.ok, if s.sub == "running" { "läuft" } else { "aktiv" }),
-                "activating" | "reloading" => (p.warn, "startet"),
-                "failed" => (p.danger, "Fehler"),
-                "deactivating" => (p.warn, "stoppt"),
-                _ => (p.text.opacity(0.2), "gestoppt"),
+                "active" => (p.ok, if s.sub == "running" { t("läuft") } else { t("aktiv") }),
+                "activating" | "reloading" => (p.warn, t("startet")),
+                "failed" => (p.danger, t("Fehler")),
+                "deactivating" => (p.warn, t("stoppt")),
+                _ => (p.text.opacity(0.2), t("gestoppt")),
             };
             let click = |action: Action| {
                 let unit = unit.clone();
@@ -404,7 +409,7 @@ impl Services {
                 .child(icon_button(("log", i), L::ScrollText, p).on_click(cx.listener(move |this, _, window, cx| {
                     let unit = u4.clone();
                     ask(&this.link, Op::Logs { unit: unit.clone() }, window, cx, move |this: &mut Self, r, _, _| match r {
-                        Ok(Reply::Text(t)) => this.page = Page::Text { title: format!("Protokoll von {unit}").into(), text: t.into() },
+                        Ok(Reply::Text(t)) => this.page = Page::Text { title: tf!("Protokoll von {}", unit).into(), text: t.into() },
                         Err(e) => this.error = Some(e.into()),
                         _ => {}
                     });
@@ -469,25 +474,25 @@ impl Services {
         v_flex()
             .gap(px(14.))
             .max_w(px(620.))
-            .child(title(if f.existing { "Dienst bearbeiten" } else { "Neuer Dienst" }))
+            .child(title(if f.existing { t("Dienst bearbeiten") } else { t("Neuer Dienst") }))
             .child(field("Name", Input::new(&f.name).disabled(f.existing), p))
-            .child(field("Beschreibung", Input::new(&f.description), p))
-            .child(field("Befehl", Input::new(&f.command), p))
-            .child(field("Ordner, in dem er startet", Input::new(&f.folder), p))
-            .child(field("Läuft als Linux-User", Input::new(&f.user).disabled(!admin), p))
-            .child(toggle("f-auto", f.autostart, "Beim Hochfahren des Servers starten", |f| f.autostart = !f.autostart))
-            .child(toggle("f-restart", f.restart, "Nach einem Absturz neu starten", |f| f.restart = !f.restart))
-            .child(toggle("f-now", f.start_now, if f.existing { "Jetzt neu starten" } else { "Jetzt starten" }, |f| f.start_now = !f.start_now))
+            .child(field(t("Beschreibung"), Input::new(&f.description), p))
+            .child(field(t("Befehl"), Input::new(&f.command), p))
+            .child(field(t("Ordner, in dem er startet"), Input::new(&f.folder), p))
+            .child(field(t("Läuft als Linux-User"), Input::new(&f.user).disabled(!admin), p))
+            .child(toggle("f-auto", f.autostart, t("Beim Hochfahren des Servers starten"), |f| f.autostart = !f.autostart))
+            .child(toggle("f-restart", f.restart, t("Nach einem Absturz neu starten"), |f| f.restart = !f.restart))
+            .child(toggle("f-now", f.start_now, if f.existing { t("Jetzt neu starten") } else { t("Jetzt starten") }, |f| f.start_now = !f.start_now))
             .children(f.hint.clone().map(|h| notice(L::TriangleAlert, p.warn, h, p)))
-            .children(f.error.clone().map(|e| notice(L::TriangleAlert, p.danger, e, p)))
+            .children(f.error.clone().map(|e| notice(L::TriangleAlert, p.danger, tr(&e), p)))
             .child(
                 h_flex()
                     .gap(px(8.))
                     .child(
-                        button("f-save", Some(L::Check), if f.busy { "Wird gespeichert …" } else { "Speichern" }, Kind::Primary, !f.busy, p)
+                        button("f-save", Some(L::Check), if f.busy { t("Wird gespeichert …") } else { t("Speichern") }, Kind::Primary, !f.busy, p)
                             .when(!f.busy, |d| d.on_click(cx.listener(|this, _, window, cx| this.save(window, cx)))),
                     )
-                    .child(self.back("Abbrechen", p, cx)),
+                    .child(self.back(t("Abbrechen"), p, cx)),
             )
     }
 
@@ -500,14 +505,19 @@ impl Services {
 }
 
 impl Render for Services {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = Palette::new(cx.theme().mode.is_dark(), true);
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.english != english() {
+            // Der Hinweis steht fest im Feld
+            self.english = english();
+            self.search.update(cx, |s, cx| s.set_placeholder(t("Dienst suchen"), window, cx));
+        }
+        let p = Palette::current(cx);
         let frame = v_flex().size_full().px(px(18.)).pt(px(12.)).pb(px(12.)).gap(px(12.));
         match &self.page {
             Page::Form(f) => return frame.child(div().id("form").flex_1().min_h_0().overflow_y_scroll().child(self.form_view(f, &p, cx))),
-            Page::Text { title: t, text } => {
+            Page::Text { title: head, text } => {
                 return frame
-                    .child(h_flex().child(div().flex_1().min_w_0().child(title(t.clone()))).child(self.back("Zurück", &p, cx)))
+                    .child(h_flex().child(div().flex_1().min_w_0().child(title(head.clone()))).child(self.back(t("Zurück"), &p, cx)))
                     .child(log_box("text", text.clone(), &p));
             }
             Page::List => {}
@@ -516,22 +526,22 @@ impl Render for Services {
         let question = self.confirm.clone().map(|c| {
             let (text, yes) = match &c {
                 Confirm::Stop(u) if u.starts_with("ssh") => {
-                    (format!("„{u}“ stoppen? Danach kannst du dich nicht mehr mit diesem Server verbinden."), "Stoppen")
+                    (tf!("„{}“ stoppen? Danach kannst du dich nicht mehr mit diesem Server verbinden.", u), t("Stoppen"))
                 }
-                Confirm::Stop(u) => (format!("„{u}“ stoppen?"), "Stoppen"),
-                Confirm::Delete(u) => (format!("„{u}“ stoppen und löschen? Die Dateien des Programms bleiben erhalten."), "Löschen"),
-                Confirm::Run(f) => (format!("„{f}“ mit Root-Rechten starten?"), "Starten"),
+                Confirm::Stop(u) => (tf!("„{}“ stoppen?", u), t("Stoppen")),
+                Confirm::Delete(u) => (tf!("„{}“ stoppen und löschen? Die Dateien des Programms bleiben erhalten.", u), t("Löschen")),
+                Confirm::Run(f) => (tf!("„{}“ mit Root-Rechten starten?", f), t("Starten")),
             };
             notice(L::TriangleAlert, p.warn, text, &p)
                 .items_center()
                 .child(button("yes", None, yes, Kind::Danger, true, &p).on_click(cx.listener(|this, _, window, cx| this.run_confirmed(window, cx))))
-                .child(button("no", None, "Abbrechen", Kind::Plain, true, &p).on_click(cx.listener(|this, _, _, cx| {
+                .child(button("no", None, t("Abbrechen"), Kind::Plain, true, &p).on_click(cx.listener(|this, _, _, cx| {
                     this.confirm = None;
                     cx.notify();
                 })))
         });
         let error = self.error.clone().map(|e| {
-            notice(L::TriangleAlert, p.danger, e, &p).id("error").cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
+            notice(L::TriangleAlert, p.danger, tr(&e), &p).id("error").cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
                 this.error = None;
                 cx.notify();
             }))
@@ -547,7 +557,7 @@ impl Render for Services {
         });
         let head = |t: &'static str, w: f32| div().w(px(w)).flex_shrink_0().child(t);
         let list = if self.shown.is_empty() {
-            let text = if self.loaded { "Kein Dienst gefunden" } else { "Dienste werden gelesen …" };
+            let text = if self.loaded { t("Kein Dienst gefunden") } else { t("Dienste werden gelesen …") };
             div().p(px(24.)).text_center().text_color(p.text_tertiary).child(text)
         } else {
             div()
@@ -569,7 +579,7 @@ impl Render for Services {
                     .child(div().flex_1())
                     .when(may_create, |d| {
                         d.child(
-                            button("new", Some(L::Plus), "Neuer Dienst", Kind::Primary, true, &p)
+                            button("new", Some(L::Plus), t("Neuer Dienst"), Kind::Primary, true, &p)
                                 .on_click(cx.listener(|this, _, window, cx| this.open_form(None, false, window, cx))),
                         )
                     }),
@@ -579,7 +589,7 @@ impl Render for Services {
                     h_flex()
                         .flex_wrap()
                         .gap(px(8.))
-                        .child(div().text_size(px(12.)).text_color(p.text_secondary).child("Mit sudo freigegeben"))
+                        .child(div().text_size(px(12.)).text_color(p.text_secondary).child(t("Mit sudo freigegeben")))
                         .children(scripts),
                 )
             })

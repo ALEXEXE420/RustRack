@@ -18,4 +18,9 @@ fn main() {
     }
     let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("agents.rs");
     std::fs::write(out, list + "];").unwrap();
+
+    // Symbol der EXE; GPUI nimmt das mit der Nummer 1 auch für Fenster und Taskleiste
+    println!("cargo:rerun-if-changed=icon.ico");
+    println!("cargo:rerun-if-changed=icon.rc");
+    embed_resource::compile_for("icon.rc", ["rustrack"], embed_resource::NONE).manifest_optional().expect("Symbol einbetten");
 }

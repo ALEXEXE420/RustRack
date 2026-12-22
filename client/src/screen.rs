@@ -1,5 +1,6 @@
 //! Reiter „Bildschirm“: einrichten, starten, ansehen und steuern.
 
+use crate::lang::{t, tr};
 use crate::keys::{self, TextSink};
 use crate::link::{Link, RUNTIME};
 use crate::rfb::{self, Frame, Input};
@@ -7,7 +8,7 @@ use crate::theme::Palette;
 use crate::widgets::{Kind, ask, button, notice, title};
 use futures::StreamExt as _;
 use gpui_kit::assets::IconName as L;
-use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use rustrack_shared::protocol::ScreenStatus;
@@ -78,7 +79,7 @@ impl ScreenView {
             l.ask(Op::ScreenStatus).await
         });
         cx.spawn_in(window, async move |this, cx| {
-            let r = rx.await.unwrap_or_else(|_| Err("abgebrochen".into()));
+            let r = rx.await.unwrap_or_else(|_| Err(t("abgebrochen").into()));
             let _ = this.update_in(cx, |this, window, cx| {
                 this.on_status(r, window, cx);
                 cx.notify();
@@ -250,7 +251,7 @@ impl ScreenView {
 
 impl Render for ScreenView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = Palette::new(cx.theme().mode.is_dark(), true);
+        let p = Palette::current(cx);
         let frame = v_flex().size_full().px(px(12.)).pb(px(12.)).pt(px(8.)).gap(px(10.));
         if let Some(live) = &self.live {
             let picture = self.picture(live.image.clone(), live.size, cx);
@@ -261,15 +262,15 @@ impl Render for ScreenView {
                         .px(px(6.))
                         .gap(px(10.))
                         .child(div().flex_1().text_size(px(12.5)).text_color(p.text_secondary).child(if live.image.is_none() {
-                            "Bild wird geladen …"
+                            t("Bild wird geladen …")
                         } else if control {
-                            "Ins Bild klicken, dann gehen Tastatur und Maus an den Server."
+                            t("Ins Bild klicken, dann gehen Tastatur und Maus an den Server.")
                         } else {
-                            "Du kannst zusehen, aber nicht steuern."
+                            t("Du kannst zusehen, aber nicht steuern.")
                         }))
                         .when(control, |d| {
-                            d.child(button("off", Some(L::Power), "Bildschirm beenden", Kind::Plain, true, &p).on_click(cx.listener(|s, _, window, cx| {
-                                s.steps("Bildschirm wird beendet …", vec![Op::ScreenPower { on: false }], window, cx)
+                            d.child(button("off", Some(L::Power), t("Bildschirm beenden"), Kind::Plain, true, &p).on_click(cx.listener(|s, _, window, cx| {
+                                s.steps(t("Bildschirm wird beendet …"), vec![Op::ScreenPower { on: false }], window, cx)
                             })))
                         }),
                 )
@@ -278,12 +279,12 @@ impl Render for ScreenView {
         let status = self.status.unwrap_or_default();
         let admin = self.link.rights().accounts;
         let text = match (self.status, status.installed) {
-            (None, _) => "Wird geprüft …",
-            (_, true) => "Der Bildschirm ist eingerichtet, aber gerade aus.",
+            (None, _) => t("Wird geprüft …"),
+            (_, true) => t("Der Bildschirm ist eingerichtet, aber gerade aus."),
             (_, false) if admin => {
-                "Auf diesem Server gibt es noch keinen Bildschirm. RustRack kann eine schlanke Oberfläche (Openbox mit Terminal) und einen VNC-Server installieren. Er läuft als eigener Linux-User und hat keinen offenen Port."
+                t("Auf diesem Server gibt es noch keinen Bildschirm. RustRack kann eine schlanke Oberfläche (Openbox mit Terminal) und einen VNC-Server installieren. Er läuft als eigener Linux-User und hat keinen offenen Port.")
             }
-            (_, false) => "Auf diesem Server gibt es noch keinen Bildschirm. Ein Admin kann ihn einrichten.",
+            (_, false) => t("Auf diesem Server gibt es noch keinen Bildschirm. Ein Admin kann ihn einrichten."),
         };
         let idle = self.status.is_some() && self.busy.is_none();
         frame.child(
@@ -293,17 +294,17 @@ impl Render for ScreenView {
                 .justify_center()
                 .gap(px(14.))
                 .child(gpui_kit::component::Icon::new(L::Monitor).size(px(44.)).text_color(p.accent))
-                .child(title("Bildschirm"))
+                .child(title(t("Bildschirm")))
                 .child(div().max_w(px(460.)).text_center().text_size(px(13.)).text_color(p.text_secondary).child(self.busy.clone().unwrap_or(text.into())))
-                .children(self.error.clone().map(|e| div().max_w(px(560.)).child(notice(L::TriangleAlert, p.danger, e, &p))))
+                .children(self.error.clone().map(|e| div().max_w(px(560.)).child(notice(L::TriangleAlert, p.danger, tr(&e), &p))))
                 .when(idle && status.installed && self.control(), |d| {
-                    d.child(button("on", Some(L::Power), "Starten", Kind::Primary, true, &p).on_click(
-                        cx.listener(|s, _, window, cx| s.steps("Bildschirm wird gestartet …", vec![Op::ScreenPower { on: true }], window, cx)),
+                    d.child(button("on", Some(L::Power), t("Starten"), Kind::Primary, true, &p).on_click(
+                        cx.listener(|s, _, window, cx| s.steps(t("Bildschirm wird gestartet …"), vec![Op::ScreenPower { on: true }], window, cx)),
                     ))
                 })
                 .when(idle && !status.installed && admin, |d| {
-                    d.child(button("setup", Some(L::Download), "Einrichten", Kind::Primary, true, &p).on_click(cx.listener(|s, _, window, cx| {
-                        s.steps("Wird installiert, das kann ein paar Minuten dauern …", vec![Op::ScreenSetup, Op::ScreenPower { on: true }], window, cx)
+                    d.child(button("setup", Some(L::Download), t("Einrichten"), Kind::Primary, true, &p).on_click(cx.listener(|s, _, window, cx| {
+                        s.steps(t("Wird installiert, das kann ein paar Minuten dauern …"), vec![Op::ScreenSetup, Op::ScreenPower { on: true }], window, cx)
                     })))
                 }),
         )

@@ -9,15 +9,20 @@ mod files;
 mod format;
 mod glass;
 mod keys;
+mod lang;
+mod lang_en;
 mod link;
 #[cfg(test)]
 mod live_tests;
+mod look;
 mod mcp;
+mod menu;
 mod remote;
 mod rfb;
 mod rows;
 mod screen;
 mod services;
+mod settings;
 mod sftp;
 mod store;
 mod tasks;
@@ -37,6 +42,7 @@ fn main() {
     update::clean_up();
     gpui_kit::application().with_assets(gpui_kit::assets::AllAssets).run(|cx| {
         gpui_kit::init(cx);
+        look::load();
         keys::init(cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::centered(None, size(px(1180.), px(760.)), cx)),
@@ -55,6 +61,7 @@ fn main() {
         }
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
+                look::save();
                 cx.quit();
             }
         })

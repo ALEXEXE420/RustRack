@@ -1,3 +1,5 @@
+<img src="docs/bilder/logo.png" width="96" alt="">
+
 # RustRack
 
 **Linux-Server vom Windows-PC aus verwalten: Prozesse, Dienste, Konsolen, Dateien, Bildschirm und Accounts in einem Fenster.**
@@ -14,6 +16,8 @@ eigene Accounts, die zum Beispiel nur einen Spieleserver neu starten dürfen.
 | ![Dateien](docs/bilder/dateien.png) | ![Konsole](docs/bilder/konsole.png) |
 | **Autostart und Dienste** | **Accounts mit Rollen** |
 | ![Autostart](docs/bilder/autostart.png) | ![Accounts](docs/bilder/accounts.png) |
+| **Aussehen und Sprache** | |
+| ![Einstellungen](docs/bilder/einstellungen.png) | |
 
 ## Loslegen
 
@@ -33,6 +37,9 @@ Der Server braucht systemd (z. B. Debian, Ubuntu, Fedora, Arch) auf x86_64 oder 
 - Die CPU-Kachel zeigt die **Auslastung** in Worten: Load Average der letzten Minute im Verhältnis zu den Kernen (niedrig unter
   50 %, mittel unter 80 %, hoch bis 100 %, darüber überlastet). Die Werte für 1, 5 und 15 Minuten erscheinen beim Drüberfahren
 - Die Netzwerk-Kachel zeigt den **Ping** zum Server, gemessen über die SSH-Verbindung (grün unter 80 ms, gelb unter 200 ms)
+- **Aussehen** in den Einstellungen: hell, dunkel oder schwarz (OLED); Hintergrund aus HyperGlass, Mica, Mica Alt, Acryl oder
+  einfarbig; eigenes Material für die Pop-up-Menüs; Regler für das Glas. Mica und Acryl brauchen Windows 11 ab 22H2
+- **Sprache:** Deutsch oder Englisch
 - **MCP-Server** für KI-Assistenten, in den Einstellungen einzuschalten
 - **Updates** über GitHub Releases, unterschrieben
 
@@ -150,4 +157,5 @@ Schlüsselbund des Betriebssystems.
 
 ## Lizenz
 
-MIT, siehe [LICENSE](LICENSE). Der Glas-Effekt in `crates/rf-glass` stammt aus rustyfiles von Özer Güzel (gelenmedya), ebenfalls MIT.
+MIT, siehe [LICENSE](LICENSE). Der Glas-Effekt in `crates/rf-glass` und die Vorlage für die Einstellungen zum Aussehen stammen aus rustyfiles von Özer Güzel (gelenmedya), ebenfalls MIT.
+Das Logo beruht auf dem Symbol „server“ von [Lucide](https://lucide.dev) (ISC).

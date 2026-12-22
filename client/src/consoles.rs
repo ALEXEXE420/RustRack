@@ -1,11 +1,12 @@
 //! Reiter „Konsole“: die Hauptkonsole (SSH) und je ein Tab für jeden Dienst, den RustRack angelegt hat, z. B. Spieleserver.
 
+use crate::lang::{t, tr};
 use crate::link::Link;
 use crate::terminal::{Source, Terminal};
 use crate::theme::Palette;
 use crate::widgets::{Kind, ask, button, notice};
 use gpui_kit::assets::IconName as L;
-use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
+use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use rustrack_shared::rights::{Rights, Scope};
@@ -180,8 +181,8 @@ impl Consoles {
 
 impl Render for Consoles {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = Palette::new(cx.theme().mode.is_dark(), true);
-        let main = self.main.is_some().then(|| (Tab::Main, SharedString::from("Hauptkonsole"), None));
+        let p = Palette::current(cx);
+        let main = self.main.is_some().then(|| (Tab::Main, SharedString::from(t("Hauptkonsole")), None));
         let shells = self.shells.iter().map(|(n, dir, _)| {
             let name = if dir == "/" { "/" } else { dir.trim_end_matches('/').rsplit('/').next().unwrap_or(dir) };
             (Tab::Shell(*n), SharedString::from(name.to_string()), None)
@@ -264,15 +265,15 @@ impl Render for Consoles {
                         d.child(hint("Server, die du unter „Autostart → Neuer Dienst“ anlegst, bekommen hier einen eigenen Tab.").pl(px(8.)))
                     }),
             )
-            .children(self.error.clone().map(|e| div().px(px(18.)).py(px(6.)).child(notice(L::TriangleAlert, p.danger, e, &p))))
+            .children(self.error.clone().map(|e| div().px(px(18.)).py(px(6.)).child(notice(L::TriangleAlert, p.danger, tr(&e), &p))))
             .child(div().flex_1().min_h_0().children(self.current().cloned()))
             .children(stopped.map(|unit| {
-                let label = if self.starting { "Startet …" } else { "Starten" };
+                let label = if self.starting { t("Startet …") } else { t("Starten") };
                 h_flex()
                     .px(px(18.))
                     .pb(px(12.))
                     .gap(px(12.))
-                    .child(div().flex_1().text_size(px(13.)).text_color(p.text_secondary).child("Dieser Server läuft gerade nicht."))
+                    .child(div().flex_1().text_size(px(13.)).text_color(p.text_secondary).child(t("Dieser Server läuft gerade nicht.")))
                     .child(button("start", Some(L::Play), label, Kind::Primary, !self.starting, &p).when(!self.starting, |d| {
                         d.on_click(cx.listener(move |this, _, window, cx| this.start(unit.clone(), window, cx)))
                     }))

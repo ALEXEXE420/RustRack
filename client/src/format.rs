@@ -1,7 +1,11 @@
-//! Zahlen für die Anzeige, deutsch geschrieben.
+//! Zahlen für die Anzeige, in der Schreibweise der gewählten Sprache.
+
+use crate::lang::english;
+use crate::tf;
 
 pub fn dec(v: f64, digits: usize) -> String {
-    format!("{v:.digits$}").replace('.', ",")
+    let s = format!("{v:.digits$}");
+    if english() { s } else { s.replace('.', ",") }
 }
 
 pub fn pct(v: f32) -> String {
@@ -30,7 +34,7 @@ pub fn rate(bps: f64) -> String {
 
 pub fn uptime(s: u64) -> String {
     let (d, h, m) = (s / 86400, s % 86400 / 3600, s % 3600 / 60);
-    if d > 0 { format!("{d} T {h} Std") } else if h > 0 { format!("{h} Std {m} Min") } else { format!("{m} Min") }
+    if d > 0 { tf!("{} T {} Std", d, h) } else if h > 0 { tf!("{} Std {} Min", h, m) } else { tf!("{} Min", m) }
 }
 
 /// Sekunden seit 1970 in Ortszeit, z. B. „24.12.2026 18:05“
@@ -39,7 +43,7 @@ pub fn time(secs: i64) -> String {
     if secs <= 0 {
         return String::new();
     }
-    Local.timestamp_opt(secs, 0).single().map_or(String::new(), |t| t.format("%d.%m.%Y %H:%M").to_string())
+    Local.timestamp_opt(secs, 0).single().map_or(String::new(), |t| t.format(if english() { "%Y-%m-%d %H:%M" } else { "%d.%m.%Y %H:%M" }).to_string())
 }
 
 /// Zugriffsrechte wie bei `ls`

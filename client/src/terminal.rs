@@ -1,5 +1,6 @@
 //! Konsole: eine SSH-Sitzung oder das Terminal eines Dienstes. Die Auswertung der Steuerzeichen übernimmt alacritty_terminal, hier wird nur gezeichnet und getippt.
 
+use crate::lang::t;
 use crate::keys::{self, TextSink};
 use crate::link::{Link, RUNTIME};
 use crate::theme::Palette;
@@ -105,7 +106,8 @@ async fn shell(link: Link, dir: Option<String>, grid: Grid, mut rx: mpsc::Unboun
         // Erst in den Ordner wechseln, dann dieselbe Login-Shell wie sonst starten
         Some(d) => {
             let q = crate::connect::quote(&d);
-            ch.exec(false, format!("cd -- {q} 2>/dev/null || echo 'Den Ordner gibt es nicht mehr.'; exec \"${{SHELL:-/bin/sh}}\" -l")).await?
+            let gone = crate::connect::quote(crate::lang::t("Den Ordner gibt es nicht mehr."));
+            ch.exec(false, format!("cd -- {q} 2>/dev/null || echo {gone}; exec \"${{SHELL:-/bin/sh}}\" -l")).await?
         }
         None => ch.request_shell(false).await?,
     }
@@ -132,7 +134,7 @@ async fn shell(link: Link, dir: Option<String>, grid: Grid, mut rx: mpsc::Unboun
 
 async fn service(link: Link, unit: String, grid: Grid, mut rx: mpsc::UnboundedReceiver<Input>, out: &ui::UnboundedSender<Output>) -> anyhow::Result<()> {
     let (reply, mut r, mut w) = link.open(Op::ConsoleOpen { unit }).await?;
-    let Reply::Console { input } = reply else { anyhow::bail!("unerwartete Antwort des Agents") };
+    let Reply::Console { input } = reply else { anyhow::bail!(t("unerwartete Antwort des Agents")) };
     let size = |c: u32, r: u32| console_frame(CONSOLE_SIZE, &[(c as u16).to_be_bytes(), (r as u16).to_be_bytes()].concat());
     w.write_all(&size(grid.cols as u32, grid.rows as u32)).await?;
     let _ = out.unbounded_send(Output::Open(input));
@@ -217,7 +219,7 @@ impl Terminal {
         let (link, grid, source, dir) = (self.link.clone(), self.grid, self.source.clone(), self.dir.clone());
         RUNTIME.spawn(async move {
             let (r, done) = match source {
-                Source::Shell => (shell(link, dir, grid, rx, &out).await, "Die Sitzung ist beendet."),
+                Source::Shell => (shell(link, dir, grid, rx, &out).await, t("Die Sitzung ist beendet.")),
                 Source::Service { unit, .. } => (service(link, unit, grid, rx, &out).await, ""),
             };
             let _ = end.send(r.err().map_or(done.to_string(), |e| format!("{e:#}")));
@@ -506,7 +508,7 @@ impl Terminal {
 impl Render for Terminal {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let dark = cx.theme().mode.is_dark();
-        let p = Palette::new(dark, true);
+        let p = Palette::current(cx);
         let (entity, focus) = (cx.entity(), self.focus.clone());
         let screen = canvas(
             {
@@ -608,7 +610,7 @@ impl Render for Terminal {
                     .child(screen),
             )
             .when(!self.can_type && self.ended.is_none(), |d| {
-                let text = if self.source == Source::Shell { "Verbindet …" } else { "Nur ansehen: Dieser Account darf hier keine Befehle eingeben." };
+                let text = if self.source == Source::Shell { t("Verbindet …") } else { t("Nur ansehen: Dieser Account darf hier keine Befehle eingeben.") };
                 d.child(div().px(px(18.)).pb(px(12.)).text_size(px(13.)).text_color(p.text_secondary).child(text))
             })
             // Dass ein Dienst nicht läuft, sagt schon die Leiste darunter
@@ -621,7 +623,7 @@ impl Render for Terminal {
                         .child(div().flex_1().text_size(px(13.)).text_color(p.text_secondary).child(why))
                         .when(self.source == Source::Shell, |d| {
                             d.child(
-                                button("again", Some(L::RotateCw), "Neue Sitzung", Kind::Primary, true, &p)
+                                button("again", Some(L::RotateCw), t("Neue Sitzung"), Kind::Primary, true, &p)
                                     .on_click(cx.listener(|t, _, window, cx| t.restart(window, cx))),
                             )
                         }),

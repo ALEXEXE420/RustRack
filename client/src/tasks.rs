@@ -1,5 +1,7 @@
 //! Taskansicht eines verbundenen Servers.
 
+use crate::lang::{english, t, tr};
+use crate::tf;
 use crate::format;
 use crate::link::Link;
 use crate::rows::{self, Key, Row, Sort};
@@ -9,7 +11,7 @@ use gpui_kit::assets::IconName as L;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
+use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use rustrack_shared::{Op, SignalKind, Snapshot};
@@ -59,6 +61,8 @@ struct Confirm {
 
 pub struct Tasks {
     link: Link,
+    /// Sprache, in der der Hinweis im Suchfeld gerade steht
+    english: bool,
     snap: Snapshot,
     cpu_history: VecDeque<f32>,
     rows: Vec<Row>,
@@ -87,7 +91,7 @@ async fn measure(link: Link) -> Option<Duration> {
 
 impl Tasks {
     pub fn new(link: Link, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Name, Befehl, User oder PID"));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder(t("Name, Befehl, User oder PID")));
         let _sub = cx.subscribe(&search, |this, _, ev: &InputEvent, cx| {
             if let InputEvent::Change = ev {
                 this.rebuild(cx);
@@ -109,6 +113,7 @@ impl Tasks {
             snap: Snapshot::default(),
             cpu_history: VecDeque::new(),
             rows: Vec::new(),
+            english: english(),
             search,
             group: true,
             expanded: HashSet::new(),
@@ -157,7 +162,7 @@ impl Tasks {
             ask(&self.link, Op::Signal { pid, start, signal: c.signal }, window, cx, move |this: &mut Self, r, _, _| {
                 this.pending -= 1;
                 if let Err(e) = r {
-                    this.error = Some(format!("{name} wurde nicht beendet. {e}").into());
+                    this.error = Some(tf!("{} wurde nicht beendet. {}", name, tr(&e)).into());
                 }
             });
         }
@@ -199,11 +204,11 @@ impl Tasks {
         let (load, cores) = (self.snap.load, self.snap.cores_pct.len());
         let level = Level::of(load[0], cores);
         let (text, color) = match level {
-            None => ("Auslastung: –", p.text.opacity(0.25)),
-            Some(Level::Low) => ("Auslastung: niedrig", p.ok),
-            Some(Level::Medium) => ("Auslastung: mittel", p.ok),
-            Some(Level::High) => ("Auslastung: hoch", p.warn),
-            Some(Level::Over) => ("Auslastung: überlastet", p.danger),
+            None => (t("Auslastung: –"), p.text.opacity(0.25)),
+            Some(Level::Low) => (t("Auslastung: niedrig"), p.ok),
+            Some(Level::Medium) => (t("Auslastung: mittel"), p.ok),
+            Some(Level::High) => (t("Auslastung: hoch"), p.warn),
+            Some(Level::Over) => (t("Auslastung: überlastet"), p.danger),
         };
         let bottom = h_flex()
             .h(px(12.))
@@ -212,7 +217,7 @@ impl Tasks {
             .text_color(p.text_tertiary)
             .child(div().size(px(7.)).rounded_full().bg(color))
             .child(text);
-        self.tile_with(L::Cpu, "CPU", format::pct(self.snap.cpu_pct), format!("{cores} Kerne"), bottom, p)
+        self.tile_with(L::Cpu, "CPU", format::pct(self.snap.cpu_pct), tf!("{} Kerne", cores), bottom, p)
             .relative()
             .overflow_hidden()
             .child(self.history(p))
@@ -225,11 +230,11 @@ impl Tasks {
                         };
                         v_flex()
                             .gap(px(2.))
-                            .child("Prozesse, die rechnen oder warten (Durchschnitt)")
-                            .child(row("Letzte Minute", load[0]))
-                            .child(row("Letzte 5 Minuten", load[1]))
-                            .child(row("Letzte 15 Minuten", load[2]))
-                            .child(SharedString::from(format!("Voll ausgelastet ab etwa {cores}")))
+                            .child(t("Prozesse, die rechnen oder warten (Durchschnitt)"))
+                            .child(row(t("Letzte Minute"), load[0]))
+                            .child(row(t("Letzte 5 Minuten"), load[1]))
+                            .child(row(t("Letzte 15 Minuten"), load[2]))
+                            .child(SharedString::from(tf!("Voll ausgelastet ab etwa {}", cores)))
                     })
                     .build(window, cx)
                 })
@@ -254,7 +259,7 @@ impl Tasks {
             .text_color(p.text_tertiary)
             .child(div().size(px(7.)).rounded_full().bg(color))
             .child(SharedString::from(text));
-        self.tile_with(L::Network, "Netzwerk", format!("↓ {}", format::rate(s.net_down_bps)), format!("↑ {}", format::rate(s.net_up_bps)), ping, p)
+        self.tile_with(L::Network, t("Netzwerk"), format!("↓ {}", format::rate(s.net_down_bps)), format!("↑ {}", format::rate(s.net_up_bps)), ping, p)
     }
 
     /// CPU-Verlauf der letzten Minute als Balken im Hintergrund der Kachel
@@ -281,7 +286,7 @@ impl Tasks {
             .cursor_pointer()
             .text_color(if active { p.accent } else { p.text_secondary })
             .hover(move |s| s.bg(hover))
-            .child(label)
+            .child(t(label))
             .when(active, |d| d.child(Icon::new(if self.desc { L::ChevronDown } else { L::ChevronUp }).size(px(12.))))
             .on_click(cx.listener(move |this, _, _, cx| {
                 if this.sort == sort {
@@ -377,8 +382,13 @@ impl Tasks {
 }
 
 impl Render for Tasks {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = Palette::new(cx.theme().mode.is_dark(), true);
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.english != english() {
+            // Der Hinweis steht fest im Feld
+            self.english = english();
+            self.search.update(cx, |s, cx| s.set_placeholder(t("Name, Befehl, User oder PID"), window, cx));
+        }
+        let p = Palette::current(cx);
         let s = &self.snap;
         let mem_share = if s.mem_total == 0 { 0.0 } else { s.mem_used as f32 / s.mem_total as f32 };
         let swap = if s.swap_total > 0 { format!(" · +{} Swap", format::bytes(s.swap_used)) } else { String::new() };
@@ -390,7 +400,7 @@ impl Render for Tasks {
             )
             .child(self.tile(
                 L::MemoryStick,
-                "Arbeitsspeicher",
+                t("Arbeitsspeicher"),
                 format::bytes(s.mem_used),
                 format!("/ {}{swap}", format::bytes(s.mem_total)),
                 Some(mem_share),
@@ -399,7 +409,7 @@ impl Render for Tasks {
             .child(self.net_tile(&p))
             .child(self.tile(
                 L::Clock,
-                "Laufzeit",
+                t("Laufzeit"),
                 format::uptime(s.uptime_s),
                 String::new(),
                 None,
@@ -415,46 +425,46 @@ impl Render for Tasks {
                 this.group = !this.group;
                 this.rebuild(cx);
             })))
-            .child(div().text_size(px(13.)).child("Gruppieren"))
+            .child(div().text_size(px(13.)).child(t("Gruppieren")))
             .child(div().flex_1())
             .when(may_end, |d| d.child(
-                button("end", Some(L::X), "Task beenden", Kind::Plain, can_end, &p)
+                button("end", Some(L::X), t("Task beenden"), Kind::Plain, can_end, &p)
                     .when(can_end, |d| d.on_click(cx.listener(|this, _, _, cx| this.ask(SignalKind::Terminate, cx)))),
             ).child(
-                button("kill", None, "Erzwingen", Kind::Danger, can_end, &p)
+                button("kill", None, t("Erzwingen"), Kind::Danger, can_end, &p)
                     .when(can_end, |d| d.on_click(cx.listener(|this, _, _, cx| this.ask(SignalKind::Kill, cx)))),
             ));
         let question = self.confirm.as_ref().map(|c| {
             let what = match c.members.as_slice() {
-                [(pid, _)] => format!("„{}“ (PID {pid})", c.name),
-                all => format!("„{}“ mit {} Prozessen", c.name, all.len()),
+                [(pid, _)] => tf!("„{}“ (PID {})", c.name, pid),
+                all => tf!("„{}“ mit {} Prozessen", c.name, all.len()),
             };
             let text = match c.signal {
-                SignalKind::Terminate => format!("{what} beenden?"),
-                SignalKind::Kill => format!("{what} sofort beenden? Nicht gespeicherte Daten gehen verloren."),
+                SignalKind::Terminate => tf!("{} beenden?", what),
+                SignalKind::Kill => tf!("{} sofort beenden? Nicht gespeicherte Daten gehen verloren.", what),
             };
             notice(L::TriangleAlert, p.warn, text, &p)
                 .items_center()
-                .child(button("yes", None, "Beenden", Kind::Danger, true, &p).on_click(cx.listener(|this, _, window, cx| this.run_confirmed(window, cx))))
-                .child(button("no", None, "Abbrechen", Kind::Plain, true, &p).on_click(cx.listener(|this, _, _, cx| {
+                .child(button("yes", None, t("Beenden"), Kind::Danger, true, &p).on_click(cx.listener(|this, _, window, cx| this.run_confirmed(window, cx))))
+                .child(button("no", None, t("Abbrechen"), Kind::Plain, true, &p).on_click(cx.listener(|this, _, _, cx| {
                     this.confirm = None;
                     cx.notify();
                 })))
         });
         let error = self.error.clone().map(|e| {
-            notice(L::TriangleAlert, p.danger, e, &p).id("error").cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
+            notice(L::TriangleAlert, p.danger, tr(&e), &p).id("error").cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
                 this.error = None;
                 cx.notify();
             }))
         });
         let count = s.procs.len();
         let footer = match self.pending {
-            0 => format!("{count} Prozesse"),
-            n => format!("{count} Prozesse · {n} werden beendet …"),
+            0 => tf!("{} Prozesse", count),
+            n => tf!("{} Prozesse · {} werden beendet …", count, n),
         };
         let header = self.header(&p, cx);
         let table = if self.rows.is_empty() {
-            let text = if count == 0 { "Werte werden gelesen …" } else { "Kein Prozess gefunden" };
+            let text = if count == 0 { t("Werte werden gelesen …") } else { t("Kein Prozess gefunden") };
             div().p(px(24.)).text_center().text_color(p.text_tertiary).child(text)
         } else {
             div()

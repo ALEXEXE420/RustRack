@@ -1,12 +1,14 @@
 //! Texteditor in einem eigenen Fenster: eine Textdatei auf dem Server ändern und sicher zurückspeichern.
 
+use crate::lang::{t, tr};
+use crate::tf;
 use crate::link::Link;
 use crate::remote::{self, Text};
 use crate::theme::Palette;
 use crate::widgets::{Kind, button, notice};
 use gpui_kit::assets::IconName as L;
 use gpui_kit::component::input::{Editor, EditorState, InputEvent};
-use gpui_kit::component::{ActiveTheme as _, Icon, TitleBar, h_flex, v_flex};
+use gpui_kit::component::{Icon, TitleBar, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -114,14 +116,14 @@ impl TextEditor {
                 match r {
                     Ok(Ok(Some(stamp))) => {
                         (e.stamp, e.saved_at) = (stamp, at);
-                        e.info = Some("Gespeichert.".into());
+                        e.info = Some(t("Gespeichert.").into());
                         if e.closing {
                             window.remove_window();
                         }
                     }
                     Ok(Ok(None)) => e.ask = Some(Ask::Changed),
-                    Ok(Err(err)) => (e.error, e.closing) = (Some(format!("Nicht gespeichert: {err:#}").into()), false),
-                    Err(_) => e.error = Some("Nicht gespeichert: Die Verbindung zum Server ist beendet.".into()),
+                    Ok(Err(err)) => (e.error, e.closing) = (Some(tf!("Nicht gespeichert: {}", format!("{err:#}")).into()), false),
+                    Err(_) => e.error = Some(t("Nicht gespeichert: Die Verbindung zum Server ist beendet.").into()),
                 }
                 cx.notify();
             });
@@ -132,8 +134,8 @@ impl TextEditor {
 
     fn ask_view(&self, ask: &Ask, p: &Palette, cx: &mut Context<Self>) -> Div {
         let (text, yes, no) = match ask {
-            Ask::Changed => ("Die Datei wurde inzwischen auf dem Server geändert. Mit deinem Stand überschreiben?", "Überschreiben", "Abbrechen"),
-            Ask::Close => ("Deine Änderungen sind noch nicht gespeichert.", "Speichern und schließen", "Verwerfen"),
+            Ask::Changed => (t("Die Datei wurde inzwischen auf dem Server geändert. Mit deinem Stand überschreiben?"), t("Überschreiben"), t("Abbrechen")),
+            Ask::Close => (t("Deine Änderungen sind noch nicht gespeichert."), t("Speichern und schließen"), t("Verwerfen")),
         };
         let close = matches!(ask, Ask::Close);
         notice(L::TriangleAlert, p.warn, text, p)
@@ -158,7 +160,7 @@ impl TextEditor {
                 cx.notify();
             })))
             .when(close, |d| {
-                d.child(button("ask-stay", None, "Weiter bearbeiten", Kind::Plain, true, p).on_click(cx.listener(|this, _, _, cx| {
+                d.child(button("ask-stay", None, t("Weiter bearbeiten"), Kind::Plain, true, p).on_click(cx.listener(|this, _, _, cx| {
                     (this.ask, this.closing) = (None, false);
                     cx.notify();
                 })))
@@ -168,14 +170,13 @@ impl TextEditor {
 
 impl Render for TextEditor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let dark = cx.theme().mode.is_dark();
-        let p = Palette::new(dark, false);
+        let p = Palette::solid(cx);
         let dirty = self.dirty();
         let name = self.path.rsplit('/').next().unwrap_or_default().to_string();
         let state = if self.saving {
-            "Wird gespeichert …".to_string()
+            t("Wird gespeichert …").to_string()
         } else if dirty {
-            "Nicht gespeichert".to_string()
+            t("Nicht gespeichert").to_string()
         } else {
             self.info.as_ref().map_or_else(String::new, ToString::to_string)
         };
@@ -194,10 +195,10 @@ impl Render for TextEditor {
             )
             .child(div().text_size(px(12.)).text_color(if dirty { p.warn } else { p.text_tertiary }).child(SharedString::from(state)))
             .child(
-                button("save", Some(L::Save), "Speichern", Kind::Primary, !self.saving, &p)
+                button("save", Some(L::Save), t("Speichern"), Kind::Primary, !self.saving, &p)
                     .when(!self.saving, |d| d.on_click(cx.listener(|this, _, window, cx| this.save(false, window, cx)))),
             );
-        let foot = format!("UTF-8 · {} · Strg+S speichert", if self.crlf { "Windows-Zeilenenden (CRLF)" } else { "Linux-Zeilenenden (LF)" });
+        let foot = tf!("UTF-8 · {} · Strg+S speichert", if self.crlf { t("Windows-Zeilenenden (CRLF)") } else { t("Linux-Zeilenenden (LF)") });
         v_flex()
             .size_full()
             .bg(p.window_bg)
@@ -214,12 +215,12 @@ impl Render for TextEditor {
                     h_flex()
                         .gap(px(8.))
                         .child(Icon::new(L::Server).size(px(15.)).text_color(p.accent))
-                        .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).child("RustRack Texteditor")),
+                        .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).child(t("RustRack Texteditor"))),
                 ),
             )
             .child(toolbar)
             .children(self.ask.as_ref().map(|a| div().px(px(16.)).pb(px(10.)).child(self.ask_view(a, &p, cx))))
-            .children(self.error.clone().map(|e| div().px(px(16.)).pb(px(10.)).child(notice(L::TriangleAlert, p.danger, e, &p))))
+            .children(self.error.clone().map(|e| div().px(px(16.)).pb(px(10.)).child(notice(L::TriangleAlert, p.danger, tr(&e), &p))))
             .child(
                 div()
                     .flex_1()

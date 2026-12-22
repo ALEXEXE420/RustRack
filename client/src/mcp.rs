@@ -5,8 +5,10 @@
 //! genau die Rechte des angemeldeten Accounts, und alles, was etwas verändert, muss der Nutzer im Fenster erlauben.
 
 use crate::format;
+use crate::lang::t;
 use crate::link::{Link, RUNTIME};
 use crate::sftp;
+use crate::tf;
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{Implementation, ServerCapabilities, ServerConfig};
@@ -114,7 +116,7 @@ fn visible(s: &str, max: usize) -> String {
     let mut out: String = s.chars().take(max).map(|c| if hidden(c) { '\u{fffd}' } else { c }).collect();
     let rest = s.chars().count().saturating_sub(max);
     if rest > 0 {
-        out += &format!(" … (noch {rest} Zeichen, hier nicht sichtbar)");
+        out += &tf!(" … (noch {} Zeichen, hier nicht sichtbar)", rest);
     }
     out
 }
@@ -174,7 +176,7 @@ impl Mcp {
         let l = link(&a.server)?;
         let p = l.last().and_then(|s| s.procs.into_iter().find(|p| p.pid == a.pid)).ok_or("Diesen Prozess gibt es nicht.")?;
         let how = if a.sofort { "sofort beenden" } else { "beenden" };
-        self.confirm(&stop, format!("{}: Prozess „{}“ (PID {}, User {}) {how}", a.server, visible(&p.name, 60), p.pid, p.user)).await?;
+        self.confirm(&stop, tf!("{}: Prozess „{}“ (PID {}, User {}) {}", a.server, visible(&p.name, 60), p.pid, p.user, t(how))).await?;
         let signal = if a.sofort { SignalKind::Kill } else { SignalKind::Terminate };
         done(l.ask(Op::Signal { pid: p.pid, start: p.start, signal }).await)
     }
@@ -206,7 +208,7 @@ impl Mcp {
             _ => return Err("aktion muss start, stop, restart, enable oder disable sein".into()),
         };
         let l = link(&a.server)?;
-        self.confirm(&stop, format!("{}: Dienst „{}“ {text}", a.server, visible(&a.dienst, 200))).await?;
+        self.confirm(&stop, tf!("{}: Dienst „{}“ {}", a.server, visible(&a.dienst, 200), t(text))).await?;
         done(l.ask(Op::ServiceAction { unit: a.dienst, action }).await)
     }
 
@@ -229,7 +231,7 @@ impl Mcp {
     #[tool(description = "Schreibt eine Textdatei auf den Server und ersetzt ihren bisherigen Inhalt. Der Nutzer muss das bestätigen.", annotations(destructive_hint = true))]
     async fn datei_schreiben(&self, stop: CancellationToken, Parameters(a): Parameters<WriteArg>) -> Out {
         let l = link(&a.server)?;
-        let text = format!("{}: Datei „{}“ schreiben ({} Zeichen):\n{}", a.server, visible(&a.pfad, 300), a.inhalt.chars().count(), visible(&a.inhalt, 600));
+        let text = tf!("{}: Datei „{}“ schreiben ({} Zeichen):\n{}", a.server, visible(&a.pfad, 300), a.inhalt.chars().count(), visible(&a.inhalt, 600));
         self.confirm(&stop, text).await?;
         let r = async {
             use tokio::io::AsyncWriteExt;
@@ -244,7 +246,7 @@ impl Mcp {
     #[tool(description = "Löscht eine Datei oder einen Ordner mit allem darin. Der Nutzer muss das bestätigen.", annotations(destructive_hint = true))]
     async fn datei_loeschen(&self, stop: CancellationToken, Parameters(a): Parameters<PathArg>) -> Out {
         let l = link(&a.server)?;
-        self.confirm(&stop, format!("{}: „{}“ endgültig löschen, bei einem Ordner samt Inhalt", a.server, visible(&a.pfad, 300))).await?;
+        self.confirm(&stop, tf!("{}: „{}“ endgültig löschen, bei einem Ordner samt Inhalt", a.server, visible(&a.pfad, 300))).await?;
         let r = async { sftp::delete(&*l.sftp().await?, &a.pfad).await };
         r.await.map(|()| "Gelöscht.".into()).map_err(|e| format!("{e:#}"))
     }
@@ -252,7 +254,7 @@ impl Mcp {
     #[tool(description = "Führt einen Shell-Befehl als der angemeldete Linux-User aus. Der Nutzer muss jeden Befehl bestätigen.", annotations(destructive_hint = true))]
     async fn befehl_ausfuehren(&self, stop: CancellationToken, Parameters(a): Parameters<CommandArg>) -> Out {
         let l = link(&a.server)?;
-        self.confirm(&stop, format!("{}: Befehl ausführen:\n{}", a.server, visible(&a.befehl, 1500))).await?;
+        self.confirm(&stop, tf!("{}: Befehl ausführen:\n{}", a.server, visible(&a.befehl, 1500))).await?;
         match tokio::time::timeout(Duration::from_secs(120), l.run(&a.befehl, MAX_TEXT)).await {
             Ok(r) => r.map_err(|e| format!("{e:#}")),
             Err(_) => Err("Der Befehl lief länger als zwei Minuten, die Verbindung zu ihm wurde getrennt.".into()),

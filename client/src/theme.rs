@@ -1,11 +1,16 @@
 //! Farben: dieselbe Palette wie im Datei-Explorer rustyfiles (MIT, Özer Güzel), mit den dünnen Schleiern über HyperGlass.
 
+use crate::glass;
+use crate::look::{self, Mode};
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::*;
 
 #[derive(Clone, Copy)]
 pub struct Palette {
     pub window_bg: Hsla,
     pub content_bg: Hsla,
+    /// Deckend, für Dialoge und Menüs über anderem Inhalt
+    pub card_bg: Hsla,
     pub tile_bg: Hsla,
     pub border: Hsla,
     pub text: Hsla,
@@ -27,14 +32,58 @@ fn hexa(c: u32, a: f32) -> Hsla {
     h
 }
 
+/// Deckkraft von `window_bg` und `content_bg` über dem Glas für den Regler „Schleier“ (Werte aus rustyfiles): 50 ist die Vorgabe,
+/// 0 gar kein Schleier, 100 so dicht wie über Mica.
+fn glass_washes(dark: bool, veil: u8) -> (f32, f32) {
+    let ((w50, c50), (w100, c100)) = if dark { ((0.18, 0.22), (0.40, 0.45)) } else { ((0.20, 0.35), (0.30, 0.50)) };
+    let v = f32::from(veil.min(100)) / 50.0;
+    let mix = |mid: f32, full: f32| if v <= 1.0 { mid * v } else { mid + (full - mid) * (v - 1.0) };
+    (mix(w50, w100), mix(c50, c100))
+}
+
 impl Palette {
-    /// `glass`: Das Glas ist auf dem Fenster zu sehen, die Flächen darüber dürfen durchscheinen.
-    pub fn new(dark: bool, glass: bool) -> Palette {
+    /// Die Farben für den gewählten Modus und das, was gerade hinter dem Hauptfenster liegt
+    pub fn current(cx: &App) -> Palette {
+        let look = look::get();
+        let dark = cx.theme().mode.is_dark();
+        let mut p = Palette::solid(cx);
+        if look.mode == Mode::Black {
+            return p;
+        }
+        if glass::shown() {
+            (p.window_bg.a, p.content_bg.a) = glass_washes(dark, look.glass[4]);
+        } else if look.window_material() != WindowBackgroundAppearance::Opaque {
+            p.window_bg.a = if dark { 0.40 } else { 0.30 };
+        }
+        p
+    }
+
+    /// Dieselben Farben für ein deckendes Fenster
+    pub fn solid(cx: &App) -> Palette {
+        Palette::of(cx.theme().mode.is_dark(), look::get().mode == Mode::Black)
+    }
+
+    pub fn of(dark: bool, black: bool) -> Palette {
         let accent = accent(dark);
+        if black {
+            return Palette {
+                window_bg: hexa(0x000000, 1.0),
+                content_bg: hexa(0x000000, 1.0),
+                card_bg: hexa(0x0A0A0A, 1.0),
+                tile_bg: hexa(0xFFFFFF, 0.04),
+                border: hexa(0xFFFFFF, 0.14),
+                text: hexa(0xFFFFFF, 1.0),
+                text_secondary: hexa(0xFFFFFF, 0.72),
+                hover: hexa(0xFFFFFF, 0.08),
+                pressed: hexa(0xFFFFFF, 0.12),
+                ..Palette::of(true, false)
+            };
+        }
         if dark {
             Palette {
-                window_bg: if glass { hexa(0x202020, 0.18) } else { hexa(0x202020, 1.0) },
-                content_bg: if glass { hexa(0x141414, 0.22) } else { hexa(0x141414, 0.45) },
+                window_bg: hexa(0x202020, 1.0),
+                content_bg: hexa(0x141414, 0.45),
+                card_bg: hexa(0x2C2C2C, 1.0),
                 tile_bg: hexa(0xFFFFFF, 0.0512),
                 border: hexa(0xFFFFFF, 0.08),
                 text: hexa(0xFFFFFF, 0.94),
@@ -51,8 +100,9 @@ impl Palette {
             }
         } else {
             Palette {
-                window_bg: if glass { hexa(0xF3F3F3, 0.20) } else { hexa(0xF3F3F3, 1.0) },
-                content_bg: if glass { hexa(0xFFFFFF, 0.35) } else { hexa(0xFFFFFF, 0.50) },
+                window_bg: hexa(0xF3F3F3, 1.0),
+                content_bg: hexa(0xFFFFFF, 0.50),
+                card_bg: hexa(0xFBFBFB, 1.0),
                 tile_bg: hexa(0xFFFFFF, 0.55),
                 border: hexa(0x000000, 0.08),
                 text: hexa(0x000000, 0.90),
@@ -67,6 +117,25 @@ impl Palette {
                 ok: hexa(0x0F7B0F, 1.0),
                 warn: hexa(0x9D5D00, 1.0),
             }
+        }
+    }
+
+    fn dark(&self) -> bool {
+        self.text.l > 0.5
+    }
+
+    /// Fläche eines Pop-up-Menüs über Mica oder Acryl; `opaque`: ohne Material
+    pub fn menu_fill(&self, opaque: bool) -> Hsla {
+        Hsla { a: if opaque { 1.0 } else { 0.8 }, ..self.card_bg }
+    }
+
+    /// Fläche eines Menüs aus Glas; `plain`: Das Glas fehlt (noch), also fast deckend
+    pub fn menu_glass(&self, plain: bool) -> Hsla {
+        match (self.dark(), plain) {
+            (true, true) => hexa(0x1C1C1E, 0.96),
+            (false, true) => hexa(0xF5F5F7, 0.96),
+            (true, false) => hexa(0x000000, 0.28),
+            (false, false) => hexa(0xFFFFFF, 0.45),
         }
     }
 
@@ -115,4 +184,18 @@ fn accent(dark: bool) -> u32 {
 
 fn fallback_accent(dark: bool) -> u32 {
     if dark { 0x60CDFF } else { 0x005FB8 }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Palette, glass_washes, hexa};
+
+    #[test]
+    fn veil() {
+        assert_eq!(glass_washes(true, 0), (0.0, 0.0));
+        assert_eq!(glass_washes(true, 50), (0.18, 0.22));
+        let (w, c) = glass_washes(false, 100);
+        assert!((w - 0.30).abs() < 1e-6 && (c - 0.50).abs() < 1e-6);
+        assert_eq!(Palette::of(true, true).window_bg, hexa(0x000000, 1.0));
+    }
 }

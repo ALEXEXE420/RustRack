@@ -1,9 +1,13 @@
 //! Hauptfenster: links die gespeicherten Server, rechts Anmeldung, Nachfragen oder die Taskansicht des gewählten Servers.
 
+use crate::lang::{t, tr};
+use crate::tf;
 use crate::connect::{AgentState, Choice, Cmd, Connection, Target, Update};
 use crate::glass::{self, Glass};
+use crate::look;
 use crate::store::{self, Mode, Server, Store};
 use crate::mcp;
+use crate::menu;
 use crate::theme::Palette;
 use crate::update::{self, Release};
 use crate::widgets::{Kind, button, card, icon_button, label_switch, notice, switch, title};
@@ -77,21 +81,32 @@ pub struct App {
     keep_secret: bool,
     remember_agentless: bool,
     message: Option<SharedString>,
-    glass: Glass,
-    dark: bool,
+    pub glass: Glass,
+    /// (dunkel, schwarz), wie es zuletzt für die Bausteine galt
+    theme: Option<(bool, bool)>,
+    /// Zählt Änderungen am Aussehen, damit nur die letzte gespeichert wird
+    pub look_changes: u64,
+    pub sliders: [FocusHandle; 5],
     _subs: Vec<Subscription>,
 }
 
+/// Der gewählte Modus, bei „Wie Windows“ der von Windows
 fn is_dark(window: &Window) -> bool {
-    matches!(window.appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark)
+    match look::get().mode {
+        look::Mode::Light => false,
+        look::Mode::Dark | look::Mode::Black => true,
+        look::Mode::System => matches!(window.appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark),
+    }
 }
 
-fn apply_component_theme(dark: bool, cx: &mut gpui_kit::App) {
+fn apply_component_theme(dark: bool, black: bool, cx: &mut gpui_kit::App) {
     Theme::change(if dark { ThemeMode::Dark } else { ThemeMode::Light }, None, cx);
     Theme::update(cx, |t| {
+        let p = Palette::of(dark, black);
         // Die eigene Fläche liegt über dem Glas; der Hintergrund der Bausteine bleibt frei
         t.background = transparent_black();
-        t.selection = Palette::new(dark, false).accent.opacity(if dark { 0.45 } else { 0.32 });
+        t.popover = p.card_bg;
+        t.selection = p.accent.opacity(if dark { 0.45 } else { 0.32 });
         if std::path::Path::new(r"C:\Windows\Fonts\SegUIVar.ttf").exists() {
             t.font_family = "Segoe UI Variable Text".into();
         }
@@ -100,11 +115,9 @@ fn apply_component_theme(dark: bool, cx: &mut gpui_kit::App) {
 
 impl App {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let dark = is_dark(window);
-        apply_component_theme(dark, cx);
         let (store, message) = match Store::load() {
             Ok(s) => (s, None),
-            Err(e) => (Store::default(), Some(SharedString::from(format!("{e:#}. Änderungen werden nicht gespeichert.")))),
+            Err(e) => (Store::default(), Some(SharedString::from(tf!("{}. Änderungen werden nicht gespeichert.", format!("{e:#}"))))),
         };
         let secret = cx.new(|cx| InputState::new(window, cx).masked(true));
         let subs = vec![
@@ -113,25 +126,20 @@ impl App {
                     this.connect(window, cx);
                 }
             }),
-            cx.observe_window_appearance(window, |this, window, cx| {
-                this.dark = is_dark(window);
-                this.glass.set_dark(this.dark);
-                apply_component_theme(this.dark, cx);
-                cx.notify();
-            }),
+            cx.observe_window_appearance(window, |this, window, cx| this.apply_look(window, cx)),
         ];
         // Die Glas-Engine läuft in einem eigenen Thread: bis zum ersten Bild oft nachsehen, danach nur noch auf Ausfälle achten
         cx.spawn_in(window, async move |this, cx| {
             loop {
-                let Ok(shown) = this.update_in(cx, |app, window, cx| {
+                let Ok(waiting) = this.update_in(cx, |app, window, cx| {
                     if app.glass.poll(window) {
                         cx.notify();
                     }
-                    app.glass.shown()
+                    app.glass.waiting()
                 }) else {
                     break;
                 };
-                cx.background_executor().timer(Duration::from_millis(if shown { 500 } else { 50 })).await;
+                cx.background_executor().timer(Duration::from_millis(if waiting { 50 } else { 500 })).await;
             }
         })
         .detach();
@@ -161,11 +169,14 @@ impl App {
             keep_secret: true,
             remember_agentless: false,
             message,
-            glass: Glass::attach(window, dark),
-            dark,
+            glass: Glass::main(window),
+            theme: None,
+            look_changes: 0,
+            sliders: std::array::from_fn(|_| cx.focus_handle()),
             store,
             _subs: subs,
         };
+        app.apply_look(window, cx);
         if let Some(first) = app.store.servers.first().map(|s| s.id.clone()) {
             app.select(first, window, cx);
         }
@@ -173,6 +184,18 @@ impl App {
             app.start_mcp(window, cx);
         }
         app
+    }
+
+    /// Bringt Farben, Fenster und Glas auf den Stand der Einstellungen.
+    pub fn apply_look(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (dark, black) = (is_dark(window), look::get().mode == look::Mode::Black);
+        if self.theme != Some((dark, black)) {
+            self.theme = Some((dark, black));
+            apply_component_theme(dark, black, cx);
+        }
+        self.glass.sync(dark, window);
+        cx.refresh_windows();
+        cx.notify();
     }
 
     fn start_mcp(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -236,7 +259,7 @@ impl App {
             let _ = this.update_in(cx, |app, window, cx| {
                 app.update = match r {
                     Ok(Some(r)) => UpdateState::Available(r),
-                    Ok(None) => UpdateState::Idle(Some("RustRack ist aktuell.".into())),
+                    Ok(None) => UpdateState::Idle(Some(t("RustRack ist aktuell.").into())),
                     Err(_) if quiet => UpdateState::Idle(None),
                     Err(e) => UpdateState::Failed(format!("{e:#}").into()),
                 };
@@ -278,7 +301,7 @@ impl App {
         if self.store_broken {
             return;
         }
-        self.message = self.store.save().err().map(|e| format!("Die Server-Liste konnte nicht gespeichert werden: {e:#}").into());
+        self.message = self.store.save().err().map(|e| tf!("Die Server-Liste konnte nicht gespeichert werden: {}", format!("{e:#}")).into());
     }
 
     fn select(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -296,11 +319,11 @@ impl App {
         let s = server.unwrap_or(Server { port: 22, ..Default::default() });
         let mut field = |value: String, hint: &'static str| cx.new(|cx| InputState::new(window, cx).placeholder(hint).default_value(value));
         let form = Form {
-            name: field(s.name, "z. B. Spieleserver"),
-            host: field(s.host, "IP-Adresse oder Name"),
+            name: field(s.name, t("z. B. Spieleserver")),
+            host: field(s.host, t("IP-Adresse oder Name")),
             port: field(s.port.to_string(), "22"),
-            user: field(s.user, "z. B. root"),
-            key: field(s.key_path, "leer = Anmeldung mit Passwort"),
+            user: field(s.user, t("z. B. root")),
+            key: field(s.key_path, t("leer = Anmeldung mit Passwort")),
             id: s.id,
             mode: s.mode,
             error: None,
@@ -319,13 +342,13 @@ impl App {
         let key_path = text(&f.key).trim_matches('"').to_string();
         let port = text(&f.port).parse::<u16>().ok().filter(|p| *p > 0);
         let problem = if host.is_empty() {
-            Some("Bitte eine IP-Adresse oder einen Namen eingeben.")
+            Some(t("Bitte eine IP-Adresse oder einen Namen eingeben."))
         } else if user.is_empty() {
-            Some("Bitte einen Benutzernamen eingeben.")
+            Some(t("Bitte einen Benutzernamen eingeben."))
         } else if port.is_none() {
-            Some("Der Port muss eine Zahl von 1 bis 65535 sein.")
+            Some(t("Der Port muss eine Zahl von 1 bis 65535 sein."))
         } else if !key_path.is_empty() && !std::path::Path::new(&key_path).is_file() {
-            Some("Die Schlüsseldatei gibt es nicht.")
+            Some(t("Die Schlüsseldatei gibt es nicht."))
         } else {
             None
         };
@@ -347,7 +370,7 @@ impl App {
                 // Ein gespeichertes Passwort gehört zu genau diesem Login und darf nie an einen anderen Server gehen
                 if (&s.host, s.port, &s.user, &s.key_path) != (&server.host, server.port, &server.user, &server.key_path) {
                     if let Err(e) = store::set_secret(&id, None) {
-                        f.error = Some(format!("Das alte Passwort ließ sich nicht entfernen: {e:#}").into());
+                        f.error = Some(tf!("Das alte Passwort ließ sich nicht entfernen: {}", format!("{e:#}")).into());
                         cx.notify();
                         return;
                     }
@@ -370,7 +393,7 @@ impl App {
         self.store.servers.retain(|s| s.id != id);
         self.save();
         if let Err(e) = store::set_secret(&id, None) {
-            self.message = Some(format!("Das gespeicherte Passwort ließ sich nicht entfernen: {e:#}").into());
+            self.message = Some(tf!("Das gespeicherte Passwort ließ sich nicht entfernen: {}", format!("{e:#}")).into());
         }
         glass::clear_lens(window);
         match self.store.servers.first().map(|s| s.id.clone()) {
@@ -387,7 +410,7 @@ impl App {
         let typed = self.secret.read(cx).value().to_string();
         let secret = if typed.is_empty() { store::secret(&s.id).unwrap_or_default() } else { typed.clone() };
         if secret.is_empty() && s.key_path.is_empty() {
-            self.errors.insert(s.id, "Bitte das Passwort eingeben.".into());
+            self.errors.insert(s.id, t("Bitte das Passwort eingeben.").into());
             cx.notify();
             return;
         }
@@ -409,7 +432,7 @@ impl App {
         self.next_number += 1;
         let number = self.next_number;
         self.errors.remove(&id);
-        let phase = Phase::Connecting("Verbindung wird aufgebaut …".into());
+        let phase = Phase::Connecting(t("Verbindung wird aufgebaut …").into());
         self.sessions.insert(id.clone(), Session { phase, conn: Rc::new(conn), number, save_secret });
         cx.spawn_in(window, async move |this, cx| {
             while let Some(u) = updates.next().await {
@@ -428,7 +451,7 @@ impl App {
         let Some(Session { phase, number, .. }) = self.sessions.get_mut(&id) else { return };
         let Phase::Ready(w) = phase else { return };
         let (link, number) = (w.read(cx).link.clone(), *number);
-        *phase = Phase::Connecting("Agent wird aktualisiert …".into());
+        *phase = Phase::Connecting(t("Agent wird aktualisiert …").into());
         self.publish_links(cx);
         let mut target = link.target().clone();
         target.known_host = self.server().and_then(|s| self.store.known_hosts.get(&store::host_id(&s.host, s.port)).cloned());
@@ -444,7 +467,7 @@ impl App {
                     Ok(Ok(())) => app.open(id, target, None, window, cx),
                     Ok(Err(e)) => {
                         app.sessions.remove(&id);
-                        app.errors.insert(id, format!("Agent nicht aktualisiert: {e:#}").into());
+                        app.errors.insert(id, tf!("Agent nicht aktualisiert: {}", format!("{e:#}")).into());
                         cx.notify();
                     }
                     Err(_) => {}
@@ -494,7 +517,7 @@ impl App {
         let Some(secret) = self.sessions.get_mut(id).and_then(|s| s.save_secret.take()) else { return };
         match store::set_secret(id, Some(&secret)) {
             Ok(()) => self.has_saved_secret |= self.selected.as_deref() == Some(id),
-            Err(e) => self.message = Some(format!("Das Passwort konnte nicht gespeichert werden: {e:#}").into()),
+            Err(e) => self.message = Some(tf!("Das Passwort konnte nicht gespeichert werden: {}", format!("{e:#}")).into()),
         }
     }
 
@@ -504,7 +527,7 @@ impl App {
         self.save();
         if let Some(session) = self.sessions.get_mut(&s.id) {
             session.conn.send(Cmd::TrustHost(true));
-            session.phase = Phase::Connecting("Anmeldung läuft …".into());
+            session.phase = Phase::Connecting(t("Anmeldung läuft …").into());
         }
         cx.notify();
     }
@@ -520,7 +543,7 @@ impl App {
         }
         if let Some(session) = self.sessions.get_mut(&id) {
             session.conn.send(Cmd::Choose(choice));
-            let step = if choice == Choice::Install { "Agent wird installiert …" } else { "Werte werden gelesen …" };
+            let step = if choice == Choice::Install { t("Agent wird installiert …") } else { t("Werte werden gelesen …") };
             session.phase = Phase::Connecting(step.into());
         }
         cx.notify();
@@ -553,7 +576,7 @@ impl App {
                 h.finish(),
                 s.id.clone(),
                 p.hover,
-                if update::newer(update::VERSION, &s.agent_version) { format!("Agent {} veraltet", s.agent_version) } else { format!("{}@{}", s.user, s.host) },
+                if update::newer(update::VERSION, &s.agent_version) { tf!("Agent {} veraltet", s.agent_version) } else { format!("{}@{}", s.user, s.host) },
             );
             rows.push(
                 h_flex()
@@ -566,8 +589,8 @@ impl App {
                     .gap(px(10.))
                     .rounded(px(14.))
                     .cursor_pointer()
-                    .when(selected && self.glass.shown(), |d| d.child(glass::lens_probe(key)))
-                    .when(selected && !self.glass.shown(), |d| d.bg(p.selection))
+                    .when(selected && glass::shown(), |d| d.child(glass::lens_probe(key)))
+                    .when(selected && !glass::shown(), |d| d.bg(p.selection))
                     .when(!selected, |d| d.hover(move |s| s.bg(hover)))
                     .child(Icon::new(L::Server).size(px(17.)).text_color(p.accent))
                     .child(
@@ -592,7 +615,7 @@ impl App {
                     .h(px(34.))
                     .pl(px(12.))
                     .justify_between()
-                    .child(div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(p.text_tertiary).child("Server"))
+                    .child(div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(p.text_tertiary).child(t("Server")))
                     .child(icon_button("add", L::Plus, p).on_click(cx.listener(|this, _, window, cx| {
                         glass::clear_lens(window);
                         this.open_form(None, window, cx);
@@ -613,7 +636,7 @@ impl App {
                     .when(self.settings, |d| d.bg(p.selection))
                     .hover(move |s| s.bg(hover))
                     .child(Icon::new(L::Settings).size(px(16.)))
-                    .child(div().flex_1().child("Einstellungen"))
+                    .child(div().flex_1().child(t("Einstellungen")))
                     .when(matches!(self.update, UpdateState::Available(_)), |d| d.child(div().size(px(8.)).rounded_full().bg(p.accent)))
                     .on_click(cx.listener(|this, _, window, cx| {
                         glass::clear_lens(window);
@@ -629,12 +652,12 @@ impl App {
         let command = format!("claude mcp add rustrack -- \"{exe}\" --mcp");
         let copy = command.clone();
         let mcp = card(p)
-            .child(title("KI-Assistenten (MCP)"))
+            .child(title(t("KI-Assistenten (MCP)")))
             .child(small(
-                "Ein Assistent wie Claude kann deine verbundenen Server ansehen und steuern, solange RustRack offen ist. Er hat nur die Rechte des angemeldeten Accounts und sieht keine Passwörter. Alles, was etwas verändert, musst du hier jedes Mal erlauben."
+                t("Ein Assistent wie Claude kann deine verbundenen Server ansehen und steuern, solange RustRack offen ist. Er hat nur die Rechte des angemeldeten Accounts und sieht keine Passwörter. Alles, was etwas verändert, musst du hier jedes Mal erlauben.")
                     .into(),
             ))
-            .child(label_switch("mcp", self.store.mcp, "Assistenten erlauben", p).on_click(cx.listener(|this, _, window, cx| {
+            .child(label_switch("mcp", self.store.mcp, t("Assistenten erlauben"), p).on_click(cx.listener(|this, _, window, cx| {
                 this.store.mcp = !this.store.mcp;
                 this.save();
                 if this.store.mcp {
@@ -646,7 +669,7 @@ impl App {
                 cx.notify();
             })))
             .when(self.store.mcp, |d| {
-                d.child(small("Einmal in der Kommandozeile ausführen, um RustRack in Claude Code einzutragen:".into())).child(
+                d.child(small(t("Einmal in der Kommandozeile ausführen, um RustRack in Claude Code einzutragen:").into())).child(
                     h_flex()
                         .gap(px(8.))
                         .p(px(10.))
@@ -657,35 +680,35 @@ impl App {
                 )
             });
         let state: SharedString = match &self.update {
-            _ if !update::configured() => "Für Updates ist noch kein GitHub-Repo eingetragen.".into(),
-            UpdateState::Idle(t) => t.clone().unwrap_or_default(),
-            UpdateState::Checking => "Es wird nach Updates gesucht …".into(),
-            UpdateState::Available(r) => format!("Version {} ist da.", r.version).into(),
-            UpdateState::Installing => "Das Update wird geladen und geprüft. RustRack startet danach neu.".into(),
-            UpdateState::Failed(e) => e.clone(),
+            _ if !update::configured() => t("Für Updates ist noch kein GitHub-Repo eingetragen.").into(),
+            UpdateState::Idle(text) => text.as_ref().map(|s| tr(s).into()).unwrap_or_default(),
+            UpdateState::Checking => t("Es wird nach Updates gesucht …").into(),
+            UpdateState::Available(r) => tf!("Version {} ist da.", r.version).into(),
+            UpdateState::Installing => t("Das Update wird geladen und geprüft. RustRack startet danach neu.").into(),
+            UpdateState::Failed(e) => tr(e).into(),
         };
         let updates = card(p)
-            .child(title("Updates"))
+            .child(title(t("Updates")))
             .child(small(format!("RustRack {}", update::VERSION).into()))
             .when(!state.is_empty(), |d| d.child(small(state)))
             .when(update::configured(), |d| {
-                d.child(label_switch("auto", self.store.auto_update, "Beim Start ohne Nachfrage installieren", p).on_click(cx.listener(|this, _, _, cx| {
+                d.child(label_switch("auto", self.store.auto_update, t("Beim Start ohne Nachfrage installieren"), p).on_click(cx.listener(|this, _, _, cx| {
                     this.store.auto_update = !this.store.auto_update;
                     this.save();
                     cx.notify();
                 })))
                 .child(h_flex().gap(px(8.)).map(|d| match &self.update {
                     UpdateState::Available(_) => d.child(
-                        button("install", Some(L::Download), "Installieren und neu starten", Kind::Primary, true, p)
+                        button("install", Some(L::Download), t("Installieren und neu starten"), Kind::Primary, true, p)
                             .on_click(cx.listener(|this, _, window, cx| this.install_update(window, cx))),
                     ),
                     _ => d.child(
-                        button("check", Some(L::RefreshCw), "Jetzt suchen", Kind::Plain, true, p)
+                        button("check", Some(L::RefreshCw), t("Jetzt suchen"), Kind::Plain, true, p)
                             .on_click(cx.listener(|this, _, window, cx| this.check_update(false, window, cx))),
                     ),
                 }))
             });
-        v_flex().gap(px(16.)).child(mcp).child(updates)
+        v_flex().gap(px(16.)).child(self.look_view(p, cx)).children(self.glass_view(p, cx)).child(mcp).child(updates)
     }
 
     /// Rückfrage des Assistenten; liegt über allem, bis sie beantwortet ist.
@@ -699,7 +722,6 @@ impl App {
                 cx.notify();
             })
         };
-        let bg: Hsla = if self.dark { rgb(0x2A2A2A) } else { rgb(0xFFFFFF) }.into();
         Some(
             v_flex().absolute().inset_0().items_center().justify_center().bg(black().opacity(0.45)).occlude().child(
                 v_flex()
@@ -708,11 +730,11 @@ impl App {
                     .p(px(20.))
                     .gap(px(14.))
                     .rounded(px(16.))
-                    .bg(bg)
+                    .bg(p.card_bg)
                     .border_1()
                     .border_color(p.border)
                     .shadow_lg()
-                    .child(h_flex().gap(px(10.)).child(Icon::new(L::Bot).size(px(22.)).text_color(p.accent)).child(title("Ein KI-Assistent möchte")))
+                    .child(h_flex().gap(px(10.)).child(Icon::new(L::Bot).size(px(22.)).text_color(p.accent)).child(title(t("Ein KI-Assistent möchte"))))
                     .child(
                         div()
                             .id("question")
@@ -727,10 +749,10 @@ impl App {
                     .child(
                         h_flex()
                             .gap(px(8.))
-                            .child(button("allow", Some(L::Check), "Einmal erlauben", Kind::Primary, true, p).on_click(answer(true)))
-                            .child(button("deny", None, "Ablehnen", Kind::Plain, true, p).on_click(answer(false)))
+                            .child(button("allow", Some(L::Check), t("Einmal erlauben"), Kind::Primary, true, p).on_click(answer(true)))
+                            .child(button("deny", None, t("Ablehnen"), Kind::Plain, true, p).on_click(answer(false)))
                             .when(self.questions.len() > 1, |d| {
-                                let more = format!("noch {} weitere", self.questions.len() - 1);
+                                let more = tf!("noch {} weitere", self.questions.len() - 1);
                                 d.child(div().text_size(px(12.)).text_color(p.text_tertiary).child(SharedString::from(more)))
                             }),
                     ),
@@ -743,12 +765,12 @@ impl App {
             v_flex().flex_1().min_w_0().gap(px(5.)).child(div().text_size(px(12.)).text_color(p.text_secondary).child(label)).child(Input::new(e))
         };
         card(p)
-            .child(title(if f.id.is_empty() { "Server hinzufügen" } else { "Server bearbeiten" }))
+            .child(title(if f.id.is_empty() { t("Server hinzufügen") } else { t("Server bearbeiten") }))
             .child(field("Name", &f.name))
-            .child(h_flex().gap(px(12.)).child(field("IP-Adresse", &f.host)).child(field("Port", &f.port).flex_none().w(px(90.))))
-            .child(field("Benutzername", &f.user))
-            .child(h_flex().gap(px(8.)).items_end().child(field("SSH-Schlüssel", &f.key)).child(
-                button("browse", Some(L::FolderOpen), "Durchsuchen …", Kind::Plain, true, p).on_click(cx.listener(|this, _, window, cx| this.browse_key(window, cx))),
+            .child(h_flex().gap(px(12.)).child(field(t("IP-Adresse"), &f.host)).child(field("Port", &f.port).flex_none().w(px(90.))))
+            .child(field(t("Benutzername"), &f.user))
+            .child(h_flex().gap(px(8.)).items_end().child(field(t("SSH-Schlüssel"), &f.key)).child(
+                button("browse", Some(L::FolderOpen), t("Durchsuchen …"), Kind::Plain, true, p).on_click(cx.listener(|this, _, window, cx| this.browse_key(window, cx))),
             ))
             .child(
                 h_flex()
@@ -759,14 +781,14 @@ impl App {
                         }
                         cx.notify();
                     })))
-                    .child(div().text_size(px(13.)).child("Immer ohne Agent verbinden")),
+                    .child(div().text_size(px(13.)).child(t("Immer ohne Agent verbinden"))),
             )
-            .children(f.error.clone().map(|e| notice(L::TriangleAlert, p.danger, e, p)))
+            .children(f.error.clone().map(|e| notice(L::TriangleAlert, p.danger, tr(&e), p)))
             .child(
                 h_flex()
                     .gap(px(8.))
-                    .child(button("save", Some(L::Check), "Speichern", Kind::Primary, true, p).on_click(cx.listener(|this, _, window, cx| this.save_form(window, cx))))
-                    .child(button("cancel", None, "Abbrechen", Kind::Plain, true, p).on_click(cx.listener(|this, _, _, cx| {
+                    .child(button("save", Some(L::Check), t("Speichern"), Kind::Primary, true, p).on_click(cx.listener(|this, _, window, cx| this.save_form(window, cx))))
+                    .child(button("cancel", None, t("Abbrechen"), Kind::Plain, true, p).on_click(cx.listener(|this, _, _, cx| {
                         this.form = None;
                         cx.notify();
                     }))),
@@ -786,7 +808,7 @@ impl App {
             Ok(Err(e)) => {
                 let _ = this.update(cx, |this, cx| {
                     if let Some(f) = &mut this.form {
-                        f.error = Some(format!("Der Auswahldialog ließ sich nicht öffnen: {e:#}").into());
+                        f.error = Some(tf!("Der Auswahldialog ließ sich nicht öffnen: {}", format!("{e:#}")).into());
                     }
                     cx.notify();
                 });
@@ -823,23 +845,23 @@ impl App {
                 this.confirm_delete = true;
                 cx.notify();
             })));
-        let base = card(p).child(head).children(self.errors.get(&s.id).cloned().map(|e| notice(L::TriangleAlert, p.danger, e, p)));
+        let base = card(p).child(head).children(self.errors.get(&s.id).cloned().map(|e| notice(L::TriangleAlert, p.danger, tr(&e), p)));
         if self.confirm_delete {
-            return base.child(notice(L::Trash, p.danger, "Diesen Server aus der Liste entfernen? Auf dem Server selbst ändert sich nichts.", p)).child(
+            return base.child(notice(L::Trash, p.danger, t("Diesen Server aus der Liste entfernen? Auf dem Server selbst ändert sich nichts."), p)).child(
                 h_flex()
                     .gap(px(8.))
-                    .child(button("delete-yes", None, "Entfernen", Kind::Danger, true, p).on_click(cx.listener(|this, _, window, cx| this.delete(window, cx))))
-                    .child(button("delete-no", None, "Behalten", Kind::Plain, true, p).on_click(cx.listener(|this, _, _, cx| {
+                    .child(button("delete-yes", None, t("Entfernen"), Kind::Danger, true, p).on_click(cx.listener(|this, _, window, cx| this.delete(window, cx))))
+                    .child(button("delete-no", None, t("Behalten"), Kind::Plain, true, p).on_click(cx.listener(|this, _, _, cx| {
                         this.confirm_delete = false;
                         cx.notify();
                     }))),
             );
         }
         let label = match (s.key_path.is_empty(), self.has_saved_secret) {
-            (true, false) => "Passwort",
-            (true, true) => "Passwort (gespeichert, nur zum Ändern eingeben)",
-            (false, false) => "Passphrase des SSH-Schlüssels (falls er eine hat)",
-            (false, true) => "Passphrase (gespeichert, nur zum Ändern eingeben)",
+            (true, false) => t("Passwort"),
+            (true, true) => t("Passwort (gespeichert, nur zum Ändern eingeben)"),
+            (false, false) => t("Passphrase des SSH-Schlüssels (falls er eine hat)"),
+            (false, true) => t("Passphrase (gespeichert, nur zum Ändern eingeben)"),
         };
         base.child(
             v_flex()
@@ -854,39 +876,36 @@ impl App {
                     this.keep_secret = !this.keep_secret;
                     cx.notify();
                 })))
-                .child(div().text_size(px(13.)).child("Im Schlüsselbund des Systems speichern")),
+                .child(div().text_size(px(13.)).child(t("Im Schlüsselbund des Systems speichern"))),
         )
         .child(
             h_flex()
-                .child(button("connect", Some(L::Power), "Verbinden", Kind::Primary, true, p).on_click(cx.listener(|this, _, window, cx| this.connect(window, cx)))),
+                .child(button("connect", Some(L::Power), t("Verbinden"), Kind::Primary, true, p).on_click(cx.listener(|this, _, window, cx| this.connect(window, cx)))),
         )
     }
 
     fn cancel_button(&self, p: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
-        button("abort", None, "Abbrechen", Kind::Plain, true, p).on_click(cx.listener(|this, _, _, cx| this.disconnect(cx)))
+        button("abort", None, t("Abbrechen"), Kind::Plain, true, p).on_click(cx.listener(|this, _, _, cx| this.disconnect(cx)))
     }
 
     fn host_view(&self, s: &Server, fp: &str, p: &Palette, cx: &mut Context<Self>) -> Div {
         let fingerprint = fp.to_string();
-        let text = format!(
-            "Mit {}:{} verbindest du dich zum ersten Mal. Stimmt dieser Fingerabdruck mit dem des Servers überein? Erst danach wird das Passwort übertragen.",
-            s.host, s.port
-        );
+        let text = tf!("Mit {}:{} verbindest du dich zum ersten Mal. Stimmt dieser Fingerabdruck mit dem des Servers überein? Erst danach wird das Passwort übertragen.", s.host, s.port);
         card(p)
-            .child(title("Unbekannter Server"))
+            .child(title(t("Unbekannter Server")))
             .child(div().text_size(px(13.)).text_color(p.text_secondary).child(SharedString::from(text)))
             .child(div().p(px(12.)).rounded(px(10.)).bg(p.hover).font_family("Consolas").text_size(px(12.5)).child(SharedString::from(fp.to_string())))
             .child(
                 div()
                     .text_size(px(12.))
                     .text_color(p.text_tertiary)
-                    .child("Auf dem Server anzeigen: for f in /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -lf $f; done"),
+                    .child(t("Auf dem Server anzeigen: for f in /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -lf $f; done")),
             )
             .child(
                 h_flex()
                     .gap(px(8.))
                     .child(
-                        button("trust", Some(L::ShieldCheck), "Vertrauen", Kind::Primary, true, p)
+                        button("trust", Some(L::ShieldCheck), t("Vertrauen"), Kind::Primary, true, p)
                             .on_click(cx.listener(move |this, _, _, cx| this.trust(fingerprint.clone(), cx))),
                     )
                     .child(self.cancel_button(p, cx)),
@@ -896,15 +915,15 @@ impl App {
     fn agent_view(&self, state: &AgentState, p: &Palette, cx: &mut Context<Self>) -> Div {
         let (head, text, install) = match state {
             AgentState::Missing => (
-                "Agent nicht installiert",
-                "Auf diesem Server fehlt der RustRack Agent. Mit Agent stehen alle Funktionen zur Verfügung.".to_string(),
-                "Installieren",
+                t("Agent nicht installiert"),
+                t("Auf diesem Server fehlt der RustRack Agent. Mit Agent stehen alle Funktionen zur Verfügung.").to_string(),
+                t("Installieren"),
             ),
-            AgentState::Stopped => ("Agent läuft nicht", "Der RustRack Agent ist installiert, aber nicht gestartet.".to_string(), "Neu einrichten"),
+            AgentState::Stopped => (t("Agent läuft nicht"), t("Der RustRack Agent ist installiert, aber nicht gestartet.").to_string(), t("Neu einrichten")),
             AgentState::Other(v) => (
-                "Agent passt nicht",
-                format!("Auf dem Server liegt Version {v}. Sie passt nicht zu diesem Client ({}).", env!("CARGO_PKG_VERSION")),
-                "Aktualisieren",
+                t("Agent passt nicht"),
+                tf!("Auf dem Server liegt Version {}. Sie passt nicht zu diesem Client ({}).", v, env!("CARGO_PKG_VERSION")),
+                t("Aktualisieren"),
             ),
         };
         let small = |t: SharedString| div().text_size(px(13.)).text_color(p.text_secondary).child(t);
@@ -912,7 +931,7 @@ impl App {
             .child(title(head))
             .child(small(text.into()))
             .child(small(
-                "Der Client überträgt den Agent über SSH und richtet ihn als systemd-Dienst ein. Dafür braucht der Login root- oder sudo-Rechte. Der Agent öffnet keinen eigenen Port."
+                t("Der Client überträgt den Agent über SSH und richtet ihn als systemd-Dienst ein. Dafür braucht der Login root- oder sudo-Rechte. Der Agent öffnet keinen eigenen Port.")
                     .into(),
             ))
             .child(
@@ -922,13 +941,13 @@ impl App {
                         this.remember_agentless = !this.remember_agentless;
                         cx.notify();
                     })))
-                    .child(div().text_size(px(13.)).child("„Ohne Agent“ für diesen Server merken")),
+                    .child(div().text_size(px(13.)).child(t("„Ohne Agent“ für diesen Server merken"))),
             )
             .child(
                 h_flex()
                     .gap(px(8.))
                     .child(button("install", Some(L::Download), install, Kind::Primary, true, p).on_click(cx.listener(|this, _, _, cx| this.choose(Choice::Install, cx))))
-                    .child(button("without", None, "Ohne Agent", Kind::Plain, true, p).on_click(cx.listener(|this, _, _, cx| this.choose(Choice::Agentless, cx))))
+                    .child(button("without", None, t("Ohne Agent"), Kind::Plain, true, p).on_click(cx.listener(|this, _, _, cx| this.choose(Choice::Agentless, cx))))
                     .child(self.cancel_button(p, cx)),
             )
     }
@@ -955,10 +974,10 @@ impl App {
                 .justify_center()
                 .gap(px(14.))
                 .child(Icon::new(L::Server).size(px(44.)).text_color(p.accent))
-                .child(title("Noch kein Server"))
-                .child(div().text_size(px(13.)).text_color(p.text_secondary).child("Füge deinen ersten Linux-Server hinzu."))
+                .child(title(t("Noch kein Server")))
+                .child(div().text_size(px(13.)).text_color(p.text_secondary).child(t("Füge deinen ersten Linux-Server hinzu.")))
                 .child(
-                    button("first", Some(L::Plus), "Server hinzufügen", Kind::Primary, true, p)
+                    button("first", Some(L::Plus), t("Server hinzufügen"), Kind::Primary, true, p)
                         .on_click(cx.listener(|this, _, window, cx| this.open_form(None, window, cx))),
                 )
                 .into_any_element();
@@ -968,7 +987,7 @@ impl App {
             Some(Phase::Connecting(step)) => centered(
                 card(p)
                     .child(title(s.name.clone()))
-                    .child(div().text_size(px(13.)).text_color(p.text_secondary).child(step.clone()))
+                    .child(div().text_size(px(13.)).text_color(p.text_secondary).child(SharedString::from(tr(step))))
                     .child(h_flex().child(self.cancel_button(p, cx))),
             ),
             Some(Phase::UnknownHost(fp)) => centered(self.host_view(s, fp, p, cx)),
@@ -977,8 +996,8 @@ impl App {
                 let agent = w.read(cx).link.agent().cloned();
                 let outdated = agent.as_ref().is_some_and(|a| a.rights.accounts && update::newer(update::VERSION, &a.version));
                 let info = match &agent {
-                    Some(a) => format!("{} · {} ({}) · Agent {}", a.os, a.user, a.role.label(), a.version),
-                    None => format!("{}@{} · ohne Agent", s.user, s.host),
+                    Some(a) => format!("{} · {} ({}) · Agent {}", a.os, a.user, t(a.role.label()), a.version),
+                    None => tf!("{}@{} · ohne Agent", s.user, s.host),
                 };
                 v_flex()
                     .size_full()
@@ -997,12 +1016,12 @@ impl App {
                             )
                             .when(outdated, |d| {
                                 d.child(
-                                    button("agent-update", Some(L::Download), "Agent aktualisieren", Kind::Primary, true, p)
+                                    button("agent-update", Some(L::Download), t("Agent aktualisieren"), Kind::Primary, true, p)
                                         .on_click(cx.listener(|this, _, window, cx| this.update_agent(window, cx))),
                                 )
                             })
                             .child(
-                                button("disconnect", Some(L::LogOut), "Trennen", Kind::Plain, true, p)
+                                button("disconnect", Some(L::LogOut), t("Trennen"), Kind::Plain, true, p)
                                     .on_click(cx.listener(|this, _, _, cx| this.disconnect(cx))),
                             ),
                     )
@@ -1015,7 +1034,7 @@ impl App {
 
 impl Render for App {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = Palette::new(self.dark, self.glass.shown());
+        let p = Palette::current(cx);
         let content = self.content(&p, cx);
         let sidebar = self.sidebar(&p, cx);
         let question = self.question_view(&p, cx);
@@ -1024,6 +1043,8 @@ impl Render for App {
             .size_full()
             .bg(p.window_bg)
             .text_color(p.text)
+            // Sonst schließt sich ein Menü selbst, aber nur, wenn es einmal im Vordergrund war
+            .capture_any_mouse_down(|_, _, cx| menu::close(cx))
             .child(
                 TitleBar::new().bg(transparent_black()).border_b_0().child(
                     h_flex()
@@ -1044,7 +1065,7 @@ impl Render for App {
                         .bg(p.content_bg)
                         .border_1()
                         .border_color(p.border)
-                        .children(self.message.clone().map(|m| div().p(px(12.)).child(notice(L::TriangleAlert, p.warn, m, &p))))
+                        .children(self.message.clone().map(|m| div().p(px(12.)).child(notice(L::TriangleAlert, p.warn, tr(&m), &p))))
                         .child(div().flex_1().min_h_0().child(content)),
                 ),
             )

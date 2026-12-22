@@ -5982,7 +5982,7 @@ dependencies = [
 
 [[package]]
 name = "rf-glass"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "crossbeam-channel",
  "log",
@@ -6368,12 +6368,13 @@ dependencies = [
 
 [[package]]
 name = "rustrack"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
  "chrono",
  "dirs 7.0.0",
+ "embed-resource",
  "flate2",
  "futures",
  "gpui-kit",
@@ -6395,7 +6396,7 @@ dependencies = [
 
 [[package]]
 name = "rustrack-agent"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "libc",
@@ -6406,7 +6407,7 @@ dependencies = [
 
 [[package]]
 name = "rustrack-shared"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "serde",
  "serde_json",
