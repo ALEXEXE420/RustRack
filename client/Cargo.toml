@@ -1,0 +1,31 @@
+[package]
+name = "rustrack"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+rustrack-shared.workspace = true
+gpui-kit.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+raw-window-handle.workspace = true
+russh = { version = "0.66.2", default-features = false, features = ["ring", "rsa", "flate2"] }
+russh-sftp = "4.0.0"
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "time", "io-util", "net", "io-std", "sync", "fs"] }
+tokio-util = "0.7"
+keyring = "4.2.0"
+dirs = "7.0.0"
+futures = "0.3.34"
+alacritty_terminal = "0.26.0"
+rmcp = { version = "3.16.0", features = ["server", "macros", "transport-async-rw"] }
+ureq = "~3.5"
+ring = "0.17"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+flate2 = "1.1"
+
+[target.'cfg(windows)'.dependencies]
+rf-glass.workspace = true
+windows.workspace = true

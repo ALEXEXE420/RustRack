@@ -1,0 +1,481 @@
+//! Reiter „Accounts“ (nur für Admins): Accounts anlegen, Rollen und Rechte vergeben, sperren, und das Protokoll aller Aktionen.
+
+use crate::format;
+use crate::link::Link;
+use crate::theme::Palette;
+use crate::widgets::{Kind, ask, button, field, icon_button, label_switch, notice, pill, title};
+use gpui_kit::assets::IconName as L;
+use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use rustrack_shared::protocol::{AccountList, AuditEntry};
+use rustrack_shared::rights::{Account, Folder, Rights, Role, Scope, Screen, SudoFolder, SudoRule};
+use rustrack_shared::{Op, Reply};
+
+struct Form {
+    new: bool,
+    account: Account,
+    name: Entity<InputState>,
+    password: Entity<InputState>,
+    units: Entity<InputState>,
+    folder: Entity<InputState>,
+    folder_write: bool,
+    sudo_path: Entity<InputState>,
+    sudo_files: Entity<InputState>,
+    confirm_delete: bool,
+    busy: bool,
+    error: Option<SharedString>,
+}
+
+enum Page {
+    List,
+    Form(Box<Form>),
+    Audit(Vec<AuditEntry>),
+}
+
+pub struct Accounts {
+    link: Link,
+    list: AccountList,
+    page: Page,
+    error: Option<SharedString>,
+}
+
+/// „*.sh, *.py“ = Endungen, „start.sh, backup.sh“ = Dateien, leer = alle ausführbaren
+fn parse_rule(text: &str) -> Result<SudoRule, String> {
+    let parts: Vec<&str> = text.split([',', ' ']).map(str::trim).filter(|s| !s.is_empty()).collect();
+    if parts.is_empty() {
+        return Ok(SudoRule::All);
+    }
+    let ext: Vec<String> = parts.iter().filter_map(|p| p.strip_prefix("*.")).map(Into::into).collect();
+    match ext.len() {
+        0 => Ok(SudoRule::Files(parts.into_iter().map(Into::into).collect())),
+        n if n == parts.len() => Ok(SudoRule::Extensions(ext)),
+        _ => Err("Bitte entweder Dateinamen oder Endungen angeben, nicht beides.".into()),
+    }
+}
+
+fn rule_text(r: &SudoRule) -> String {
+    match r {
+        SudoRule::All => "alle ausführbaren Dateien".into(),
+        SudoRule::Files(v) => v.join(", "),
+        SudoRule::Extensions(v) => v.iter().map(|e| format!("*.{e}")).collect::<Vec<_>>().join(", "),
+    }
+}
+
+impl Accounts {
+    pub fn new(link: Link, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut this = Accounts { link, list: AccountList::default(), page: Page::List, error: None };
+        this.refresh(window, cx);
+        this
+    }
+
+    fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        ask(&self.link, Op::Accounts, window, cx, |this: &mut Self, r, _, _| match r {
+            Ok(Reply::Accounts(l)) => this.list = l,
+            Err(e) => this.error = Some(e.into()),
+            _ => {}
+        });
+    }
+
+    fn open(&mut self, account: Option<Account>, window: &mut Window, cx: &mut Context<Self>) {
+        let new = account.is_none();
+        let account = account.unwrap_or_default();
+        let units = if let Scope::Only(v) = &account.rights.services { v.join(", ") } else { String::new() };
+        let mut input = |v: String, hint: &'static str| cx.new(|cx| InputState::new(window, cx).placeholder(hint).default_value(v));
+        let form = Form {
+            new,
+            name: input(account.name.clone(), "z. B. max"),
+            units: input(units, "z. B. rustrack-app-minecraft"),
+            folder: input(String::new(), "/srv/minecraft"),
+            folder_write: false,
+            sudo_path: input(String::new(), "/opt/skripte"),
+            sudo_files: input(String::new(), "leer = alle, *.sh oder backup.sh"),
+            password: cx.new(|cx| {
+                let s = InputState::new(window, cx).masked(true);
+                if new { s.placeholder("mindestens 8 Zeichen") } else { s.placeholder("leer = bleibt, wie es ist") }
+            }),
+            account,
+            confirm_delete: false,
+            busy: false,
+            error: None,
+        };
+        self.page = Page::Form(Box::new(form));
+        cx.notify();
+    }
+
+    fn edit(&mut self, f: impl FnOnce(&mut Form), cx: &mut Context<Self>) {
+        if let Page::Form(form) = &mut self.page {
+            form.error = None;
+            f(form);
+        }
+        cx.notify();
+    }
+
+    fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Eine alte Meldung gilt nicht mehr: Vielleicht ist der Fehler inzwischen behoben. Sonst bliebe „Speichern“ für immer stumm.
+        if let Page::Form(f) = &mut self.page {
+            f.error = None;
+        }
+        // Was schon eingetippt, aber noch nicht hinzugefügt ist, gehört dazu
+        self.add_folder(window, cx);
+        self.add_sudo(window, cx);
+        let Page::Form(f) = &mut self.page else { return };
+        if f.error.is_some() {
+            return;
+        }
+        let mut account = f.account.clone();
+        account.name = f.name.read(cx).value().trim().to_string();
+        if let Scope::Only(v) = &mut account.rights.services {
+            *v = f.units.read(cx).value().split([',', ' ']).map(str::trim).filter(|s| !s.is_empty()).map(Into::into).collect();
+        }
+        let taken = f.new && self.list.accounts.iter().any(|a| a.name == account.name);
+        if taken {
+            f.error = Some("Diesen Account gibt es schon.".into());
+            cx.notify();
+            return;
+        }
+        let password = Some(f.password.read(cx).value().to_string()).filter(|p| !p.is_empty());
+        f.busy = true;
+        self.send(Op::SaveAccount { account, password }, window, cx);
+    }
+
+    fn send(&mut self, op: Op, window: &mut Window, cx: &mut Context<Self>) {
+        ask(&self.link, op, window, cx, |this: &mut Self, r, window, cx| {
+            match (r, &mut this.page) {
+                (Err(e), Page::Form(f)) => (f.busy, f.confirm_delete, f.error) = (false, false, Some(e.into())),
+                (Ok(_), _) => this.page = Page::List,
+                _ => {}
+            }
+            this.refresh(window, cx);
+        });
+        cx.notify();
+    }
+
+    fn add_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Page::Form(f) = &mut self.page else { return };
+        let path = f.folder.read(cx).value().trim().to_string();
+        if !path.is_empty() {
+            let path = if path.len() > 1 { path.trim_end_matches('/').to_string() } else { path };
+            f.account.rights.folders.retain(|x| x.path != path);
+            f.account.rights.folders.push(Folder { path, write: f.folder_write });
+            f.folder.update(cx, |s, cx| s.set_value("", window, cx));
+        }
+        cx.notify();
+    }
+
+    fn add_sudo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Page::Form(f) = &mut self.page else { return };
+        let path = f.sudo_path.read(cx).value().trim().to_string();
+        if !path.is_empty() {
+            match parse_rule(&f.sudo_files.read(cx).value()) {
+                Ok(rule) => {
+                    f.error = None;
+                    let path = if path.len() > 1 { path.trim_end_matches('/').to_string() } else { path };
+                    f.account.rights.sudo.retain(|x| x.path != path);
+                    f.account.rights.sudo.push(SudoFolder { path, rule });
+                    for e in [&f.sudo_path, &f.sudo_files] {
+                        e.update(cx, |s, cx| s.set_value("", window, cx));
+                    }
+                }
+                Err(e) => f.error = Some(e.into()),
+            }
+        }
+        cx.notify();
+    }
+
+    fn list_view(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
+        let me = self.link.agent().map(|a| a.user.clone()).unwrap_or_default();
+        let rows = self.list.accounts.iter().enumerate().map(|(i, a)| {
+            let account = a.clone();
+            let hover = p.hover;
+            let name = if a.name == me { format!("{} (du)", a.name) } else { a.name.clone() };
+            h_flex()
+                .id(("account", i))
+                .h(px(52.))
+                .px(px(14.))
+                .gap(px(12.))
+                .rounded(px(12.))
+                .bg(p.tile_bg)
+                .border_1()
+                .border_color(p.border)
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover))
+                .child(Icon::new(if a.locked { L::Lock } else { L::User }).size(px(18.)).text_color(if a.locked { p.danger } else { p.accent }))
+                .child(div().flex_1().min_w_0().truncate().text_size(px(14.)).child(SharedString::from(name)))
+                .child(div().text_size(px(12.5)).text_color(p.text_secondary).child(if a.locked { "gesperrt" } else { a.role.label() }))
+                .child(Icon::new(L::ChevronRight).size(px(15.)).text_color(p.text_tertiary))
+                .on_click(cx.listener(move |this, _, window, cx| this.open(Some(account.clone()), window, cx)))
+        });
+        v_flex()
+            .gap(px(8.))
+            .child(
+                h_flex()
+                    .pb(px(6.))
+                    .gap(px(8.))
+                    .child(div().flex_1().text_size(px(12.5)).text_color(p.text_secondary).child("Jeder Account ist ein Linux-User auf diesem Server."))
+                    .child(button("audit", Some(L::ScrollText), "Protokoll", Kind::Plain, true, p).on_click(cx.listener(|this, _, window, cx| {
+                        ask(&this.link, Op::Audit, window, cx, |this: &mut Self, r, _, _| match r {
+                            Ok(Reply::Audit(a)) => this.page = Page::Audit(a),
+                            Err(e) => this.error = Some(e.into()),
+                            _ => {}
+                        });
+                    })))
+                    .child(
+                        button("new", Some(L::UserPlus), "Neuer Account", Kind::Primary, true, p)
+                            .on_click(cx.listener(|this, _, window, cx| this.open(None, window, cx))),
+                    ),
+            )
+            .children(rows)
+    }
+
+    /// Admin-Rolle und sudo vergibt nur root; der Agent setzt das durch, hier wird es nur passend angezeigt.
+    fn is_root(&self) -> bool {
+        self.link.agent().is_some_and(|i| i.uid == 0)
+    }
+
+    fn form_view(&self, f: &Form, p: &Palette, cx: &mut Context<Self>) -> Div {
+        let a = &f.account;
+        let me = !f.new && self.link.agent().is_some_and(|i| i.user == a.name);
+        let root = self.is_root();
+        // Der Stand auf dem Server zählt, nicht die gerade gewählte Rolle
+        let admin = !f.new && self.list.accounts.iter().any(|x| x.name == a.name && x.role == Role::Admin);
+        if admin && !me && !root {
+            return v_flex()
+                .max_w(px(640.))
+                .gap(px(14.))
+                .child(title(SharedString::from(a.name.clone())))
+                .child(notice(L::Lock, p.accent, "Dieser Account ist Admin. Ändern, sperren oder löschen kann ihn nur root.", p))
+                .child(h_flex().child(self.back("Zurück", p, cx)));
+        }
+        let small = |t: &'static str| div().text_size(px(12.)).text_color(p.text_secondary).child(t);
+        let roles = Role::ALL.into_iter().filter(|r| root || me || *r != Role::Admin).enumerate().map(|(i, r)| {
+            pill(("role", i), r.label(), a.role == r, p).when(!me, |d| {
+                d.on_click(cx.listener(move |this, _, _, cx| {
+                    this.edit(
+                        |f| {
+                            // Die eigene Rolle beginnt mit dem, was die bisherige durfte
+                            if r == Role::Custom && f.account.role != Role::Custom {
+                                f.account.rights = Rights::of(f.account.role, &f.account.rights);
+                            }
+                            f.account.role = r;
+                        },
+                        cx,
+                    )
+                }))
+            })
+        });
+        let about = match a.role {
+            Role::Admin => "Darf alles, auch Accounts verwalten. Root-Rechte vergeben kann nur root.",
+            Role::Operator => "Prozesse beenden, Dienste und Autostart steuern, Konsole und Dateien.",
+            Role::Viewer => "Nur ansehen: Tasks, Dienste und deren Protokolle.",
+            Role::Custom => "Du legst jedes Recht einzeln fest.",
+        };
+        let right = |id: &'static str, on: bool, text: &'static str, set: fn(&mut Rights)| {
+            label_switch(id, on, text, p).on_click(cx.listener(move |this, _, _, cx| this.edit(|f| set(&mut f.account.rights), cx)))
+        };
+        let r = &a.rights;
+        let custom = v_flex()
+            .gap(px(12.))
+            .p(px(14.))
+            .rounded(px(12.))
+            .bg(p.hover)
+            .child(right("r-kill", r.kill, "Prozesse beenden", |r| r.kill = !r.kill))
+            .child(right("r-console", r.console, "Konsole", |r| r.console = !r.console))
+            .child(right("r-files", r.files, "Dateien übertragen", |r| r.files = !r.files))
+            .child(right("r-commands", r.commands, "Befehle in die Konsolen erlaubter Dienste eingeben", |r| r.commands = !r.commands))
+            .child(right("r-auto", r.autostart, "Autostart anlegen und ändern", |r| r.autostart = !r.autostart))
+            .child(small("Dienste starten und stoppen, ihr Protokoll und ihre Konsole ansehen"))
+            .child(h_flex().gap(px(8.)).children([("keine", Scope::None), ("nur bestimmte", Scope::Only(vec![])), ("alle", Scope::All)].into_iter().enumerate().map(
+                |(i, (t, s))| {
+                    let on = std::mem::discriminant(&r.services) == std::mem::discriminant(&s);
+                    pill(("scope", i), t, on, p).on_click(cx.listener(move |this, _, _, cx| this.edit(|f| f.account.rights.services = s.clone(), cx)))
+                },
+            )))
+            .when(matches!(r.services, Scope::Only(_)), |d| d.child(Input::new(&f.units)))
+            .child(small("Bildschirm"))
+            .child(h_flex().gap(px(8.)).children([("kein Zugriff", Screen::None), ("nur ansehen", Screen::View), ("steuern", Screen::Control)].into_iter().enumerate().map(
+                |(i, (t, s))| pill(("screen", i), t, r.screen == s, p).on_click(cx.listener(move |this, _, _, cx| this.edit(|f| f.account.rights.screen = s, cx))),
+            )));
+        let entry = |id: ElementId, text: String, detail: String| {
+            h_flex()
+                .h(px(34.))
+                .pl(px(12.))
+                .pr(px(4.))
+                .gap(px(10.))
+                .rounded(px(10.))
+                .bg(p.hover)
+                .text_size(px(13.))
+                .child(div().min_w_0().truncate().child(SharedString::from(text)))
+                .child(div().flex_1().min_w_0().truncate().text_size(px(12.)).text_color(p.text_tertiary).child(SharedString::from(detail)))
+                .child(icon_button(id, L::X, p))
+        };
+        let folders = r.folders.iter().enumerate().map(|(i, x)| {
+            let (path, how) = (x.path.clone(), if x.write { "lesen, schreiben, löschen" } else { "nur lesen" });
+            h_flex().id(("folder", i)).on_click(cx.listener(move |this, _, _, cx| this.edit(|f| f.account.rights.folders.retain(|x| x.path != path), cx))).child(
+                entry(("folder-x", i).into(), x.path.clone(), how.into()).flex_1(),
+            )
+        });
+        let sudo = r.sudo.iter().enumerate().map(|(i, x)| {
+            let path = x.path.clone();
+            h_flex().id(("sudo", i)).on_click(cx.listener(move |this, _, _, cx| this.edit(|f| f.account.rights.sudo.retain(|x| x.path != path), cx))).child(
+                entry(("sudo-x", i).into(), x.path.clone(), rule_text(&x.rule)).flex_1(),
+            )
+        });
+        let free = self.list.free_users.iter().take(12).enumerate().map(|(i, n)| {
+            let name = n.clone();
+            pill(("free", i), n.clone(), false, p).on_click(cx.listener(move |_, _, window, cx| {
+                let name = name.clone();
+                cx.defer_in(window, move |this, window, cx| {
+                    if let Page::Form(f) = &this.page {
+                        f.name.update(cx, |s, cx| s.set_value(name, window, cx));
+                    }
+                });
+            }))
+        });
+        v_flex()
+            .max_w(px(640.))
+            .gap(px(14.))
+            .child(title(if f.new { "Neuer Account".into() } else { SharedString::from(a.name.clone()) }))
+            .when(f.new, |d| {
+                d.child(field("Name (wird als Linux-User angelegt)", Input::new(&f.name), p)).when(!self.list.free_users.is_empty(), |d| {
+                    d.child(small("Oder einen vorhandenen Linux-User übernehmen")).child(h_flex().flex_wrap().gap(px(8.)).children(free))
+                })
+            })
+            .child(field(if f.new { "Passwort (bei vorhandenem User freiwillig)" } else { "Neues Passwort" }, Input::new(&f.password).mask_toggle(), p))
+            .child(small("Rolle"))
+            .child(h_flex().flex_wrap().gap(px(8.)).children(roles))
+            .child(small(if me { "Deine eigene Rolle kann nur root ändern." } else { about }))
+            .when(!root && !me, |d| {
+                d.child(small("Admins ernennt nur root: als root anmelden oder auf dem Server „sudo rustrack-agent make-admin <Name>“ ausführen."))
+            })
+            .when(a.role == Role::Custom, |d| d.child(custom))
+            .child(small("Zusätzliche Ordner (der eigene Home-Ordner gehört immer dazu)"))
+            .children(folders)
+            .child(
+                h_flex()
+                    .gap(px(10.))
+                    .child(div().flex_1().child(Input::new(&f.folder)))
+                    .child(label_switch("folder-write", f.folder_write, "auch schreiben", p).on_click(cx.listener(|this, _, _, cx| {
+                        this.edit(|f| f.folder_write = !f.folder_write, cx)
+                    })))
+                    .child(button("folder-add", None, "Hinzufügen", Kind::Plain, true, p).on_click(cx.listener(|this, _, window, cx| this.add_folder(window, cx)))),
+            )
+            .when(root || !r.sudo.is_empty(), |d| {
+                d.child(small(if root {
+                    "Mit sudo ausführen: Ordner und die Dateien darin, die mit Root-Rechten starten dürfen"
+                } else {
+                    "Mit sudo ausführen: Vergeben kann das nur root, entfernen auch du"
+                }))
+                .children(sudo)
+            })
+            .when(root, |d| {
+                d.child(
+                    h_flex()
+                        .gap(px(10.))
+                        .child(div().flex_1().child(Input::new(&f.sudo_path)))
+                        .child(div().flex_1().child(Input::new(&f.sudo_files)))
+                        .child(button("sudo-add", None, "Hinzufügen", Kind::Plain, true, p).on_click(cx.listener(|this, _, window, cx| this.add_sudo(window, cx)))),
+                )
+            })
+            .when(!f.new && !me, |d| {
+                d.child(
+                    label_switch("locked", a.locked, "Account sperren", p)
+                        .on_click(cx.listener(|this, _, _, cx| this.edit(|f| f.account.locked = !f.account.locked, cx))),
+                )
+            })
+            .children(f.error.clone().map(|e| notice(L::TriangleAlert, p.danger, e, p)))
+            .when(f.confirm_delete, |d| {
+                let del = |with_user: bool| {
+                    let name = a.name.clone();
+                    cx.listener(move |this: &mut Self, _: &ClickEvent, window, cx| this.send(Op::DeleteAccount { name: name.clone(), with_user }, window, cx))
+                };
+                d.child(notice(L::TriangleAlert, p.danger, "Was soll gelöscht werden? Mit dem Linux-User verschwinden auch sein Home-Ordner und seine laufenden Programme.", p)).child(
+                    h_flex()
+                        .gap(px(8.))
+                        .child(button("del-account", None, "Nur RustRack-Account", Kind::Danger, true, p).on_click(del(false)))
+                        .child(button("del-user", None, "Auch Linux-User und Dateien", Kind::Danger, true, p).on_click(del(true)))
+                        .child(button("del-no", None, "Behalten", Kind::Plain, true, p).on_click(cx.listener(|this, _, _, cx| this.edit(|f| f.confirm_delete = false, cx)))),
+                )
+            })
+            .when(!f.confirm_delete, |d| {
+                d.child(
+                    h_flex()
+                        .gap(px(8.))
+                        .child(
+                            button("save", Some(L::Check), if f.busy { "Wird gespeichert …" } else { "Speichern" }, Kind::Primary, !f.busy, p)
+                                .when(!f.busy, |d| d.on_click(cx.listener(|this, _, window, cx| this.save(window, cx)))),
+                        )
+                        .child(self.back("Abbrechen", p, cx))
+                        .child(div().flex_1())
+                        .when(!f.new && !me, |d| {
+                            d.child(
+                                button("delete", Some(L::Trash), "Löschen …", Kind::Danger, true, p)
+                                    .on_click(cx.listener(|this, _, _, cx| this.edit(|f| f.confirm_delete = true, cx))),
+                            )
+                        }),
+                )
+            })
+    }
+
+    fn back(&self, label: &'static str, p: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+        button("back", None, label, Kind::Plain, true, p).on_click(cx.listener(|this, _, _, cx| {
+            this.page = Page::List;
+            cx.notify();
+        }))
+    }
+
+    fn audit_view(&self, all: &[AuditEntry], p: &Palette, cx: &mut Context<Self>) -> Div {
+        v_flex().gap(px(10.)).child(h_flex().child(div().flex_1().child(title("Protokoll"))).child(self.back("Zurück", p, cx))).child(
+            v_flex().children(all.iter().map(|e| {
+                h_flex()
+                    .items_start()
+                    .gap(px(12.))
+                    .py(px(6.))
+                    .border_b_1()
+                    .border_color(p.border)
+                    .text_size(px(12.5))
+                    .child(div().w(px(130.)).flex_shrink_0().text_color(p.text_tertiary).child(SharedString::from(format::time(e.time as i64))))
+                    .child(div().w(px(90.)).flex_shrink_0().truncate().child(SharedString::from(e.user.clone())))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(SharedString::from(e.action.clone()))
+                            .children(e.error.clone().map(|e| div().text_color(p.danger).child(SharedString::from(e)))),
+                    )
+            })),
+        )
+    }
+}
+
+impl Render for Accounts {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = Palette::new(cx.theme().mode.is_dark(), true);
+        let page = match &self.page {
+            Page::List => self.list_view(&p, cx),
+            Page::Form(f) => self.form_view(f, &p, cx),
+            Page::Audit(a) => self.audit_view(a, &p, cx),
+        };
+        let error = self.error.clone().map(|e| {
+            notice(L::TriangleAlert, p.danger, e, &p).id("error").cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
+                this.error = None;
+                cx.notify();
+            }))
+        });
+        div().id("accounts").size_full().overflow_y_scroll().child(v_flex().px(px(18.)).py(px(14.)).gap(px(10.)).children(error).child(page))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SudoRule, parse_rule};
+
+    #[test]
+    fn sudo_rules_from_text() {
+        assert_eq!(parse_rule("  "), Ok(SudoRule::All));
+        assert_eq!(parse_rule("*.sh, *.py"), Ok(SudoRule::Extensions(vec!["sh".into(), "py".into()])));
+        assert_eq!(parse_rule("a.sh b.sh"), Ok(SudoRule::Files(vec!["a.sh".into(), "b.sh".into()])));
+        assert!(parse_rule("*.sh a").is_err());
+    }
+}

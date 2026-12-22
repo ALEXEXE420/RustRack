@@ -1,0 +1,16 @@
+[package]
+name = "rustrack-agent"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "RustRack Agent: läuft als systemd-Dienst auf dem Linux-Server"
+
+[dependencies]
+rustrack-shared.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"

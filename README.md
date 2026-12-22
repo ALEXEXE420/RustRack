@@ -1,0 +1,152 @@
+# RustRack
+
+**Linux-Server vom Windows-PC aus verwalten: Prozesse, Dienste, Konsolen, Dateien, Bildschirm und Accounts in einem Fenster.**
+Komplett in Rust, mit einer Oberfläche aus Glas.
+
+![Tasks: Auslastung, Ping und Prozesse](docs/bilder/tasks.png)
+
+RustRack verbindet sich über SSH. Auf dem Server braucht es keinen offenen Port außer SSH und keine Weboberfläche. Wer mehr will
+als die normalen Rechte seines Linux-Users, lässt RustRack einen kleinen Agent einrichten: Damit bekommen Freunde oder Kollegen
+eigene Accounts, die zum Beispiel nur einen Spieleserver neu starten dürfen.
+
+| Dateien mit Rechtsklick-Menü | Konsole eines Spieleservers |
+|---|---|
+| ![Dateien](docs/bilder/dateien.png) | ![Konsole](docs/bilder/konsole.png) |
+| **Autostart und Dienste** | **Accounts mit Rollen** |
+| ![Autostart](docs/bilder/autostart.png) | ![Accounts](docs/bilder/accounts.png) |
+
+## Loslegen
+
+1. RustRack bauen (siehe unten) und `dist\RustRack.exe` starten. Eine Installation ist nicht nötig.
+2. Mit dem **+** einen Server anlegen: Adresse, Benutzer und Passwort oder SSH-Schlüssel.
+3. Beim ersten Verbinden den Fingerabdruck des Servers bestätigen.
+4. Den Agent einrichten lassen oder ohne Agent weitermachen.
+
+Der Server braucht systemd (z. B. Debian, Ubuntu, Fedora, Arch) auf x86_64 oder ARM64.
+
+## Funktionen
+
+- **Server und SSH-Login** mit Passwort oder Schlüssel; den Agent installiert RustRack auf Wunsch selbst
+- **Tasks**, **Autostart** (systemd-Dienste samt Protokoll, eigene Dienste als `rustrack-app-*`), **Konsole**, **Dateien** (SFTP),
+  **Bildschirm** (VNC) und **Accounts**; Reiter ohne Recht erscheinen nicht
+- Die CPU-Kachel zeigt die **Auslastung** in Worten: Load Average der letzten Minute im Verhältnis zu den Kernen (niedrig unter
+  50 %, mittel unter 80 %, hoch bis 100 %, darüber überlastet). Die Werte für 1, 5 und 15 Minuten erscheinen beim Drüberfahren
+- Die Netzwerk-Kachel zeigt den **Ping** zum Server, gemessen über die SSH-Verbindung (grün unter 80 ms, gelb unter 200 ms)
+- **MCP-Server** für KI-Assistenten, in den Einstellungen einzuschalten
+- **Updates** über GitHub Releases, unterschrieben
+
+Ohne Agent gehen Tasks, Autostart, Konsole und Dateien mit den Rechten des Linux-Users; Accounts, sudo-Ordner und Bildschirm
+brauchen den Agent.
+
+## Bauen
+
+Braucht die Visual Studio Build Tools und `rustup`:
+
+```powershell
+rustup toolchain install 1.100.0-x86_64-pc-windows-msvc -t x86_64-unknown-linux-musl,aarch64-unknown-linux-musl
+tools\build.ps1        # dist\RustRack.exe, der Agent steckt darin
+tools\build.ps1 -Dev   # schneller Build zum Entwickeln
+tools\test.ps1         # alle Tests, auch gegen einen echten Linux-Server im Container (Docker, Python)
+tools\testserver\start.ps1   # Testserver zum Ausprobieren: 127.0.0.1:2222, alex / test1234
+```
+
+## Aufbau
+
+| Ordner | Inhalt |
+|---|---|
+| `client/` | RustRack: Programm auf dem eigenen Rechner (GPUI, HyperGlass) |
+| `server/` | RustRack Agent: systemd-Dienst auf dem Linux-Server |
+| `shared/` | Nachrichten und die Auswertung von `/proc`, von beiden Seiten benutzt |
+| `crates/rf-glass/` | HyperGlass aus rustyfiles, unverändert übernommen |
+| `tools/` | Bauen, Testen, Veröffentlichen |
+
+## Verbindung
+
+Der Agent öffnet keinen Netzwerk-Port. Er lauscht auf `/run/rustrack/agent.sock`; der Client startet über SSH
+`rustrack-agent bridge`, das die SSH-Verbindung mit diesem Socket verbindet. Verschlüsselung und Login kommen so von SSH, und
+der Linux-Kernel sagt dem Agent, welcher User anfragt (`SO_PEERCRED`).
+
+## Accounts und Rechte
+
+Jeder Account ist ein Linux-User. Das Passwort steht deshalb nur als Hash in `/etc/shadow`, wo SSH es prüft. Wer den Agent installiert, ist der erste Admin.
+
+| Rolle | darf |
+|---|---|
+| Admin | alles, auch Accounts verwalten, aber keine Root-Rechte vergeben |
+| Operator | Tasks, Dienste samt ihrer Konsolen, Konsole, Dateien |
+| Betrachter | Tasks, Dienste und deren Protokolle ansehen |
+| Eigene Rolle | einzeln gewählt, auch einzelne Dienste |
+
+- Accounts ohne Konsole bekommen den Agent als Login-Shell. Er lässt nur RustRack und, mit dem Recht „Dateien“, SFTP durch.
+- Zusätzliche Ordner werden per ACL freigegeben. Was der Linux-User sonst lesen darf, sieht er auch über SFTP.
+- sudo-Ordner: Der Agent führt nur Dateien aus, die allein root ändern kann, und lehnt Freigaben ab, die das aufweichen.
+- Das Recht „Dateien“ nur Leuten geben, denen man auf dem Server vertraut: Sie können auch Startdateien im eigenen Home ändern.
+  Port-Weiterleitungen über SSH regelt nicht RustRack, sondern `AllowTcpForwarding` in der `sshd_config`.
+- Ordner unter `/opt`, `/var/lib`, `/var/log`, `/var/cache` und `/snap` gibt nur root frei.
+- Wer Dienste als anderer User anlegen oder root-Prozesse beenden will, muss Admin sein.
+- **Root-Rechte vergibt nur root** (als `root` angemeldet). Andere Admins können niemanden zum Admin machen, keine sudo-Ordner
+  vergeben, keine Dienste als root oder als User mit sudo anlegen und andere Admins oder User mit sudo nicht übernehmen. Darf root
+  sich nicht über SSH anmelden, geht es auf dem Server: `sudo rustrack-agent make-admin <Name>`.
+- Das gilt innerhalb von RustRack. Wer auf dem Server selbst sudo hat, ist dort für Linux root.
+- Das Protokoll aller Aktionen liegt in `/var/lib/rustrack/audit.log` und unter Accounts → Protokoll.
+
+## Konsolen
+
+Der Reiter „Konsole“ hat eine Hauptkonsole (SSH) und je einen Tab für jeden Dienst, den RustRack angelegt hat. systemd startet so
+einen Dienst über `rustrack-agent console`: Das gibt dem Befehl ein eigenes Terminal und merkt sich die letzten Ausgaben. Der Dienst
+läuft deshalb weiter, wenn das Fenster zugeht oder der Agent neu startet.
+
+- Ansehen darf, wer den Dienst starten und stoppen darf. Eingeben braucht zusätzlich das Recht „Befehle“.
+- In die Konsole eines Dienstes, der als root läuft, tippt nur root.
+- Strg+C, Strg+D, Strg+Z und Strg+\\ gehen nicht an Dienste, damit niemand versehentlich den Server beendet.
+- Dienste aus älteren Versionen einmal bearbeiten und mit „Jetzt neu starten“ speichern, dann haben auch sie eine Konsole.
+
+Unter „Dateien“ legt „Zum Autostart“ für die ausgewählte Datei einen Dienst an. Befehl, Ordner und Name sind vorausgefüllt.
+„Im Terminal öffnen“ (Rechtsklick) öffnet einen weiteren Konsolen-Tab, der in diesem Ordner beginnt; das X schließt ihn wieder.
+
+## Dateien auf dem Server
+
+- **Rechtsklick:** Öffnen, Bearbeiten, Entpacken, Ausschneiden, Kopieren, Einfügen, Verschieben nach …, Umbenennen, Neuer
+  Ordner, Im Terminal öffnen, Zum Autostart, Pfad kopieren, Herunterladen, Löschen. Tasten: Strg+C/X/V/A, Entf, F2, Enter,
+  Rücktaste (ein Ordner höher), Esc.
+- **Ziehen:** Einträge auf einen Ordner oder auf den Pfeil nach oben ziehen verschiebt sie. Dateien aus Windows hineinziehen lädt
+  sie hoch.
+- **Nichts wird überschrieben:** Eine Kopie mit vorhandenem Namen heißt „name (Kopie)“. Gibt es beim Verschieben einen Namen
+  schon, wird gar nichts verschoben.
+- **Entpacken** legt einen neuen Ordner neben dem Archiv an (zip, rar, 7z, tar, tar.gz …). Dafür nutzt RustRack, was der Server
+  hat (unzip, python3, bsdtar, 7z, unrar, tar). Fehlt alles, sagt die Meldung, was zu installieren ist.
+- **Texteditor:** Textdateien bis 5 MB öffnen sich in einem eigenen Fenster (Doppelklick oder Rechtsklick). Gespeichert wird
+  sicher über eine Zwischendatei; Rechte, Besitzer, Verknüpfungen und Windows-Zeilenenden bleiben. Hat jemand die Datei
+  inzwischen auf dem Server geändert, fragt RustRack vor dem Überschreiben.
+- **Speicher:** Über der Adresszeile steht der Speicher des ganzen Servers; ein Klick zeigt die einzelnen Festplatten, ein Klick auf
+  eine Platte öffnet sie. Gelesen mit `df`. Accounts ohne Konsole sehen nur die Systemplatte (über SFTP), kopieren über SFTP und
+  können nicht entpacken.
+
+Uploads haben kein Größenlimit. Vorher prüft RustRack den freien Platz. Bis eine Datei vollständig da ist, heißt sie auf dem Server
+`name.xxxxxxxx.teil`; erst dann ersetzt sie eine vorhandene. Nach einem Abbruch lädt man dieselbe Datei noch einmal in denselben
+Ordner hoch, ab 8 MB geht es dort weiter. Wer nicht fortsetzen will, löscht die `.teil`-Datei.
+
+## Bildschirm
+
+„Einrichten“ installiert TigerVNC, Openbox und xterm. Der Bildschirm läuft als eigener Linux-User `rustrack-desktop` und ist nur
+über den Agent erreichbar. Bei „nur ansehen“ wirft der Agent alle Eingaben weg, nicht erst der Client.
+
+## MCP
+
+Der Assistent startet `RustRack.exe --mcp`; die Einstellungen zeigen den fertigen Befehl dafür. Er arbeitet nur, solange das Fenster
+offen ist, hat die Rechte des angemeldeten Accounts und sieht kein Passwort. Jede Änderung fragt im Fenster nach. Lesen geht ohne
+Rückfrage, auch Dateien, die der Account lesen darf.
+
+## Updates veröffentlichen
+
+`tools\release.ps1 -Repo besitzer/name` trägt das Repo ein und legt den Signierschlüssel an, `tools\release.ps1 -Publish`
+veröffentlicht. Der geheime Schlüssel liegt außerhalb des Projekts und gehört gesichert.
+
+## Dateien
+
+Server-Liste und Einstellungen: `%APPDATA%\RustRack\` (`RUSTRACK_CONFIG_DIR`: anderer Ordner). Passwörter stehen nur im
+Schlüsselbund des Betriebssystems.
+
+## Lizenz
+
+MIT, siehe [LICENSE](LICENSE). Der Glas-Effekt in `crates/rf-glass` stammt aus rustyfiles von Özer Güzel (gelenmedya), ebenfalls MIT.

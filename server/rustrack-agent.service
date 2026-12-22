@@ -1,0 +1,29 @@
+[Unit]
+Description=RustRack Agent
+After=local-fs.target dbus.service
+
+[Service]
+ExecStart=/usr/local/bin/rustrack-agent serve
+Restart=on-failure
+RestartSec=2
+RuntimeDirectory=rustrack
+RuntimeDirectoryMode=0755
+StateDirectory=rustrack
+StateDirectoryMode=0700
+
+# Der Agent verwaltet Linux-User, Dienste und Ordnerrechte und braucht dafür root. Was er nicht braucht, ist gesperrt:
+# Netzwerk, Kernel, Geräte. Freigegebene sudo-Dateien startet er über systemd-run außerhalb dieser Sperren.
+NoNewPrivileges=yes
+PrivateDevices=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+RestrictNamespaces=yes
+MemoryDenyWriteExecute=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,6 @@
+target/
+dist/
+PDF/
+.claude/
+CLAUDE-SECURITY-*/
+*.key
