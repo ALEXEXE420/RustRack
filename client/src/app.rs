@@ -445,6 +445,23 @@ impl App {
         cx.notify();
     }
 
+    /// Ohne Agent verbunden, soll aber einen bekommen: neu verbinden und diesmal nachsehen. Fehlt er, kommt die Frage nach der
+    /// Installation; ist er längst da, geht es gleich mit ihm weiter.
+    fn add_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.selected.clone() else { return };
+        let Some(Session { phase: Phase::Ready(w), .. }) = self.sessions.get(&id) else { return };
+        let mut target = w.read(cx).link.target().clone();
+        target.mode = Mode::Ask;
+        if let Some(s) = self.store.servers.iter_mut().find(|s| s.id == id) {
+            target.known_host = self.store.known_hosts.get(&store::host_id(&s.host, s.port)).cloned();
+            s.mode = Mode::Ask;
+        }
+        self.remember_agentless = false;
+        self.save();
+        self.open(id, target, None, window, cx);
+        self.publish_links(cx);
+    }
+
     /// Spielt den Agent dieses Clients ein und verbindet neu.
     fn update_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.selected.clone() else { return };
@@ -1014,6 +1031,12 @@ impl App {
                                     .child(title(s.name.clone()))
                                     .child(div().truncate().text_size(px(12.)).text_color(p.text_secondary).child(SharedString::from(info))),
                             )
+                            .when(agent.is_none(), |d| {
+                                d.child(
+                                    button("agent-add", Some(L::Download), t("Agent installieren"), Kind::Primary, true, p)
+                                        .on_click(cx.listener(|this, _, window, cx| this.add_agent(window, cx))),
+                                )
+                            })
                             .when(outdated, |d| {
                                 d.child(
                                     button("agent-update", Some(L::Download), t("Agent aktualisieren"), Kind::Primary, true, p)

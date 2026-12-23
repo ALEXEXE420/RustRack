@@ -106,6 +106,7 @@ pub const EN: &[(&str, &str)] = &[
     ("Füge deinen ersten Linux-Server hinzu.", "Add your first Linux server."),
     ("{}@{} · ohne Agent", "{}@{} · without agent"),
     ("Agent aktualisieren", "Update agent"),
+    ("Agent installieren", "Install agent"),
     ("Trennen", "Disconnect"),
     // Aussehen
     ("Aussehen", "Appearance"),

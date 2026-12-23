@@ -25,7 +25,7 @@ eigene Accounts, die zum Beispiel nur einen Spieleserver neu starten dürfen.
    Eine Installation ist nicht nötig. (Selbst bauen: siehe unten.)
 2. Mit dem **+** einen Server anlegen: Adresse, Benutzer und Passwort oder SSH-Schlüssel.
 3. Beim ersten Verbinden den Fingerabdruck des Servers bestätigen.
-4. Den Agent einrichten lassen oder ohne Agent weitermachen.
+4. Den Agent einrichten lassen oder ohne Agent weitermachen. Später geht es über den Knopf „Agent installieren“ oben rechts.
 
 Der Server braucht systemd (z. B. Debian, Ubuntu, Fedora, Arch) auf x86_64 oder ARM64.
 
