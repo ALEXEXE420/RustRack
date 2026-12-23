@@ -654,7 +654,10 @@ impl Files {
                 let path = join(&self.path, &e.name);
                 let (selected, hover, accent) = (self.selected.contains(&i), p.hover, p.accent);
                 let icon = if e.dir { L::Folder } else if remote::archive_kind(&e.name).is_some() { L::FileArchive } else { L::File };
-                let cell = |t: String, w: f32| div().w(px(w)).flex_shrink_0().text_size(px(12.)).text_color(p.text_secondary).child(SharedString::from(t));
+                let is_cut = cut.contains(&&path);
+                // Versteckte Einträge blasser; Ausgeschnittenes ist es schon als ganze Zeile
+                let dim = if e.name.starts_with('.') && !is_cut { 0.5 } else { 1. };
+                let cell = |t: String, w: f32| div().w(px(w)).flex_shrink_0().text_size(px(12.)).text_color(p.text_secondary.opacity(dim)).child(SharedString::from(t));
                 // Gezogen wird die ganze Auswahl, wenn die Zeile dazugehört, sonst nur sie
                 let dragged = if selected { selected_paths.clone() } else { vec![path.clone()] };
                 let label: SharedString = match dragged.as_slice() {
@@ -670,12 +673,12 @@ impl Files {
                         .px(px(10.))
                         .gap(px(10.))
                         .rounded(px(8.))
-                        .when(cut.contains(&&path), |d| d.opacity(0.45))
+                        .when(is_cut, |d| d.opacity(0.45))
                         .when(selected, |d| d.bg(p.selection))
                         .when(!selected, |d| d.hover(move |s| s.bg(hover)))
-                        .child(Icon::new(icon).size(px(16.)).text_color(if e.dir { p.accent } else { p.text_tertiary }))
-                        .child(div().flex_1().min_w_0().truncate().text_size(px(13.)).child(SharedString::from(e.name.clone())))
-                        .when(e.link, |d| d.child(Icon::new(L::Link).size(px(12.)).text_color(p.text_tertiary)))
+                        .child(Icon::new(icon).size(px(16.)).text_color(if e.dir { p.accent } else { p.text_tertiary }.opacity(dim)))
+                        .child(div().flex_1().min_w_0().truncate().text_size(px(13.)).text_color(p.text.opacity(dim)).child(SharedString::from(e.name.clone())))
+                        .when(e.link, |d| d.child(Icon::new(L::Link).size(px(12.)).text_color(p.text_tertiary.opacity(dim))))
                         .child(cell(if e.dir { String::new() } else { format::bytes(e.size) }, 90.).text_right())
                         .child(cell(format::time(e.mtime), 130.))
                         .child(cell(format::mode(e.mode), 80.).font_family("Consolas"))
