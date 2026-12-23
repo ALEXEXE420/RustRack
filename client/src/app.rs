@@ -775,13 +775,13 @@ impl App {
             .child(
                 h_flex()
                     .gap(px(12.))
-                    .child(switch("agentless", f.mode == Mode::Agentless, p).on_click(cx.listener(|this, _, _, cx| {
+                    .child(switch("agent", f.mode == Mode::Ask, p).on_click(cx.listener(|this, _, _, cx| {
                         if let Some(f) = &mut this.form {
                             f.mode = if f.mode == Mode::Ask { Mode::Agentless } else { Mode::Ask };
                         }
                         cx.notify();
                     })))
-                    .child(div().text_size(px(13.)).child(t("Immer ohne Agent verbinden"))),
+                    .child(div().text_size(px(13.)).child(if f.mode == Mode::Ask { t("Agent an / installieren") } else { t("Agent aus") })),
             )
             .children(f.error.clone().map(|e| notice(L::TriangleAlert, p.danger, tr(&e), p)))
             .child(
