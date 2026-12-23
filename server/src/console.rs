@@ -8,7 +8,7 @@ use crate::accounts::{self, Who};
 use crate::{serve, sys};
 use anyhow::{Context, Result};
 use rustrack_shared::{AGENT_PATH, NOT_RUNNING};
-use rustrack_shared::protocol::{CONSOLE_SIZE, console_frame, read_console_frame};
+use rustrack_shared::protocol::{AuditKind, CONSOLE_DATA, CONSOLE_SIZE, console_frame, read_console_frame};
 use rustrack_shared::services::{PREFIX, Spec, valid_unit};
 use std::fs::File;
 use std::io::{Read, Write};
@@ -338,7 +338,7 @@ pub fn open(who: &Who, unit: &str) -> Result<Console, String> {
 }
 
 /// Reicht weiter, bis eine Seite aufhört. Entzogene Rechte wirken auch in einer offenen Konsole.
-pub fn relay(uid: u32, mut client_in: impl Read, client: &UnixStream, c: Console) -> std::io::Result<()> {
+pub fn relay(uid: u32, name: &str, mut client_in: impl Read, client: &UnixStream, c: Console) -> std::io::Result<()> {
     let (mut from, mut to_client) = (c.stream.try_clone()?, client.try_clone()?);
     let unit = c.unit.clone();
     let down = std::thread::spawn(move || {
@@ -356,16 +356,67 @@ pub fn relay(uid: u32, mut client_in: impl Read, client: &UnixStream, c: Console
         }
         let _ = to_client.shutdown(std::net::Shutdown::Both);
     });
-    let r = filter(&mut client_in, &c.stream, || accounts::identify(uid).is_some_and(|w| may_type(&w, &c.unit, &c.user)));
+    let mut typed = Typed::default();
+    let log = |data: &[u8]| {
+        for line in typed.feed(data) {
+            crate::audit::log(AuditKind::Service, name, &format!("In die Konsole von {}: {line}", c.unit), None);
+        }
+    };
+    let r = filter(&mut client_in, &c.stream, log, || accounts::identify(uid).is_some_and(|w| may_type(&w, &c.unit, &c.user)));
     let _ = c.stream.shutdown(std::net::Shutdown::Both);
     let _ = down.join();
     r
 }
 
+/// Setzt aus den Tasten die abgeschickten Zeilen zusammen, fürs Protokoll.
+#[derive(Default)]
+struct Typed {
+    line: Vec<u8>,
+    escape: bool,
+}
+
+impl Typed {
+    fn feed(&mut self, data: &[u8]) -> Vec<String> {
+        let mut out = vec![];
+        for &b in data {
+            if self.escape {
+                // Ende einer Sondertaste. Pfeil hoch holt einen früheren Befehl zurück, den hier niemand kennt
+                if b.is_ascii_alphabetic() || b == b'~' {
+                    self.escape = false;
+                    if matches!(b, b'A' | b'B') && !self.line.ends_with("↑".as_bytes()) {
+                        self.line.extend("↑".as_bytes());
+                    }
+                }
+                // Das O oder [ gleich nach Escape gehört noch dazu
+                self.escape |= b == b'O';
+                continue;
+            }
+            match b {
+                b'\r' | b'\n' => {
+                    let l = String::from_utf8_lossy(&std::mem::take(&mut self.line)).trim().to_string();
+                    if !l.is_empty() {
+                        out.push(l);
+                    }
+                }
+                0x1b => self.escape = true,
+                0x7f | 8 => while self.line.pop().is_some_and(|b| b & 0xc0 == 0x80) {},
+                // Strg+U löscht die Zeile
+                0x15 => self.line.clear(),
+                b if b >= b' ' && self.line.len() < 1000 => self.line.push(b),
+                _ => {}
+            }
+        }
+        out
+    }
+}
+
 /// Wer nur zusieht, kann weder tippen noch die Größe ändern.
-fn filter(from: &mut impl Read, mut to: impl Write, may: impl Fn() -> bool) -> std::io::Result<()> {
+fn filter(from: &mut impl Read, mut to: impl Write, mut typed: impl FnMut(&[u8]), may: impl Fn() -> bool) -> std::io::Result<()> {
     while let Some((kind, data)) = read_console_frame(from)? {
         if may() {
+            if kind == CONSOLE_DATA {
+                typed(&data);
+            }
             to.write_all(&console_frame(kind, &data))?;
         }
     }
@@ -375,7 +426,6 @@ fn filter(from: &mut impl Read, mut to: impl Write, may: impl Fn() -> bool) -> s
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustrack_shared::protocol::CONSOLE_DATA;
 
     #[test]
     fn the_journal_gets_plain_lines() {
@@ -402,11 +452,20 @@ mod tests {
     }
 
     #[test]
+    fn typed_lines_for_the_log() {
+        let mut t = Typed::default();
+        assert!(t.feed("say hä".as_bytes()).is_empty());
+        assert_eq!(t.feed(b"\x7fallo\r\r"), ["say hallo"]);
+        assert_eq!(t.feed(b"weg\x15stop\x1b[D\x1b[C\r"), ["stop"]);
+        assert_eq!(t.feed(b"\x1b[A\r\x1bOA\r"), ["↑", "↑"]);
+    }
+
+    #[test]
     fn watching_never_types() {
         let input = [console_frame(CONSOLE_DATA, b"stop\r"), console_frame(CONSOLE_SIZE, &[0, 80, 0, 24])].concat();
         let pass = |may: bool| {
             let mut out = vec![];
-            filter(&mut &input[..], &mut out, || may).unwrap();
+            filter(&mut &input[..], &mut out, |_| {}, || may).unwrap();
             out
         };
         assert_eq!(pass(true), input);

@@ -17,6 +17,8 @@ mod audit;
 #[cfg(target_os = "linux")]
 mod console;
 #[cfg(target_os = "linux")]
+mod recording;
+#[cfg(target_os = "linux")]
 mod screen;
 #[cfg(target_os = "linux")]
 mod serve;
@@ -30,6 +32,8 @@ mod sudo;
 mod sys;
 #[cfg(target_os = "linux")]
 mod tasks;
+#[cfg(target_os = "linux")]
+mod trail;
 
 fn version() {
     println!("rustrack-agent {} protocol {}", env!("CARGO_PKG_VERSION"), rustrack_shared::PROTOCOL_VERSION);

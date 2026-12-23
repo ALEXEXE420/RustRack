@@ -1,9 +1,9 @@
 //! Der Dienst und die Brücke.
 
 use crate::accounts::{self, Who};
-use crate::{audit, console, screen, services, sudo, tasks};
+use crate::{audit, console, recording, screen, services, sudo, tasks};
 use anyhow::{Context, Result};
-use rustrack_shared::protocol::{MAX_REQUEST_LINE, encode};
+use rustrack_shared::protocol::{AuditKind, MAX_REQUEST_LINE, encode};
 use rustrack_shared::rights::Screen;
 use rustrack_shared::{AgentInfo, NO_ACCOUNT, Op, PROTOCOL_VERSION, Reply, Request, Response, SOCKET_PATH, Sampler, SignalKind};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -64,6 +64,12 @@ pub fn serve() -> Result<()> {
     // Jeder Linux-User darf sich verbinden; was er darf, entscheidet der Agent je Anfrage.
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o666))?;
     eprintln!("RustRack Agent {} bereit auf {SOCKET_PATH}", env!("CARGO_PKG_VERSION"));
+    std::thread::spawn(|| {
+        // Ein Fehler beim Auswerten darf die Aufzeichnung nicht für immer beenden
+        while std::panic::catch_unwind(recording::run).is_err() {
+            std::thread::sleep(Duration::from_secs(5));
+        }
+    });
     for stream in listener.incoming() {
         let stream = match stream {
             Ok(s) => s,
@@ -169,11 +175,11 @@ fn requests(uid: u32, stream: &UnixStream, out: &Out) -> Result<()> {
             }
             Op::ScreenOpen => {
                 let vnc = if watching { Err("Der Bildschirm braucht eine eigene Verbindung.".into()) } else { screen::connect(&who) };
-                audit::log(&who.name, "Bildschirm öffnen", vnc.as_ref().err().map(String::as_str));
+                audit::log(AuditKind::Login, &who.name, "Bildschirm öffnen", vnc.as_ref().err().map(String::as_str));
                 match vnc {
                     Ok(vnc) => {
                         answer(Ok(Reply::Done))?;
-                        return Ok(screen::relay(uid, input, stream, vnc)?);
+                        return Ok(screen::relay(uid, &who.name, input, stream, vnc)?);
                     }
                     Err(e) => answer(Err(e))?,
                 }
@@ -182,9 +188,9 @@ fn requests(uid: u32, stream: &UnixStream, out: &Out) -> Result<()> {
                 let c = if watching { Err("Eine Konsole braucht eine eigene Verbindung.".into()) } else { console::open(&who, &unit) };
                 match c {
                     Ok(c) => {
-                        audit::log(&who.name, &format!("Konsole von {unit} öffnen{}", if c.input { "" } else { " (nur ansehen)" }), None);
+                        audit::log(AuditKind::Service, &who.name, &format!("Konsole von {unit} öffnen{}", if c.input { "" } else { " (nur ansehen)" }), None);
                         answer(Ok(Reply::Console { input: c.input }))?;
-                        return Ok(console::relay(uid, input, stream, c)?);
+                        return Ok(console::relay(uid, &who.name, input, stream, c)?);
                     }
                     Err(e) => answer(Err(e))?,
                 }
@@ -220,6 +226,12 @@ fn watch(uid: u32, out: &Out, every: Duration) {
 fn handle(who: &Who, op: Op) -> Result<Reply, String> {
     let admin = || if who.rights.accounts { Ok(()) } else { Err("Das darf nur ein Admin.".to_string()) };
     let done = |r: Result<(), String>| r.map(|()| Reply::Done);
+    let root = || if who.is_root() { Ok(()) } else { Err("Das Protokoll sieht nur root.".to_string()) };
+    let kind = match &op {
+        Op::Signal { .. } | Op::ServiceAction { .. } | Op::SaveService { .. } | Op::DeleteService { .. } | Op::ScreenPower { .. } => AuditKind::Service,
+        Op::SudoRun { .. } => AuditKind::Service,
+        _ => AuditKind::Other,
+    };
     let (action, result) = match op {
         Op::Services => return services::list().map(Reply::Services),
         Op::Logs { unit } => return services::logs(who, &unit).map(Reply::Text),
@@ -227,20 +239,32 @@ fn handle(who: &Who, op: Op) -> Result<Reply, String> {
         Op::SudoFiles => return Ok(Reply::Files(sudo::list(&who.rights))),
         Op::ScreenStatus => return Ok(Reply::Screen(screen::status())),
         Op::Accounts => return admin().and_then(|()| accounts::list()).map(Reply::Accounts),
-        Op::Audit if who.is_root() => return Ok(Reply::Audit(audit::recent())),
-        Op::Audit => return Err("Das Protokoll sieht nur root.".into()),
+        Op::Audit => return root().map(|()| Reply::Audit(audit::recent(None, ""))),
+        Op::AuditSearch { kind, search } => return root().map(|()| Reply::Audit(audit::recent(kind, &search))),
+        Op::Recording => return root().map(|()| Reply::Recording(recording::status())),
+        Op::SetRecording { on } => {
+            let r = if who.is_root() { recording::set(on) } else { Err("Die Aufzeichnung steuert nur root.".into()) };
+            (format!("Aufzeichnung {}", if on { "einschalten" } else { "ausschalten" }), done(r))
+        }
         Op::Report(r) => {
             if !who.rights.files {
                 return Err("Dieser Account hat kein Recht auf Dateien.".into());
             }
-            audit::log(&who.name, &r.text(), r.error.as_deref());
+            // Schreibt der Server selbst mit, stünde es sonst doppelt da. Gescheitertes sieht nur der Client.
+            if !recording::active() || r.error.is_some() {
+                audit::log(AuditKind::File, &who.name, &r.text(), r.error.as_deref());
+            }
             return Ok(Reply::Done);
         }
         Op::Signal { pid, start, signal } => {
             let how = if signal == SignalKind::Kill { " (sofort)" } else { "" };
             // Der Name muss vor dem Beenden gelesen werden
             let name = std::fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default();
-            (format!("Prozess {} ({pid}) beenden{how}", name.trim()), done(tasks::signal(&who.rights, pid, start, signal)))
+            (format!("Prozess {} ({pid}) beenden{how}", name.trim()), if name.trim() == "auditd" && !who.is_root() {
+                Err("Die Aufzeichnung steuert nur root.".into())
+            } else {
+                done(tasks::signal(&who.rights, pid, start, signal))
+            })
         }
         Op::ServiceAction { unit, action } => (format!("Dienst {unit} {}", action.label()), done(services::act(who, &unit, action))),
         Op::SaveService { spec } => {
@@ -266,7 +290,7 @@ fn handle(who: &Who, op: Op) -> Result<Reply, String> {
         }
         Op::Hello { .. } | Op::Watch { .. } | Op::ScreenOpen | Op::ConsoleOpen { .. } => return Err("Unbekannte Anfrage".into()),
     };
-    audit::log(&who.name, &action, result.as_ref().err().map(String::as_str));
+    audit::log(kind, &who.name, &action, result.as_ref().err().map(String::as_str));
     result
 }
 

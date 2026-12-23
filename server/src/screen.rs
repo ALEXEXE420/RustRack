@@ -11,6 +11,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 const USER: &str = "rustrack-desktop";
@@ -74,8 +75,38 @@ pub fn connect(who: &Who) -> Result<UnixStream, String> {
     Ok(vnc)
 }
 
+/// Wer den Bildschirm gerade steuert: Was dort läuft, gehört für Linux allein dem User rustrack-desktop.
+static CONTROL: Mutex<Vec<String>> = Mutex::new(vec![]);
+
+pub fn controllers() -> Vec<String> {
+    let mut all = CONTROL.lock().unwrap_or_else(|p| p.into_inner()).clone();
+    all.sort();
+    all.dedup();
+    all
+}
+
+pub fn uid() -> Option<u32> {
+    crate::tasks::users().into_iter().find(|u| u.1 == USER).map(|u| u.0)
+}
+
 /// Reicht RFB weiter, bis eine Seite aufhört.
-pub fn relay(uid: u32, mut client_in: impl Read, client: &UnixStream, vnc: UnixStream) -> std::io::Result<()> {
+pub fn relay(uid: u32, name: &str, client_in: impl Read, client: &UnixStream, vnc: UnixStream) -> std::io::Result<()> {
+    let steers = accounts::identify(uid).is_some_and(|w| w.rights.screen == Screen::Control);
+    let list = || CONTROL.lock().unwrap_or_else(|p| p.into_inner());
+    if steers {
+        list().push(name.into());
+    }
+    let r = pass_on(uid, client_in, client, vnc);
+    if steers {
+        let mut l = list();
+        if let Some(i) = l.iter().position(|n| n == name) {
+            l.remove(i);
+        }
+    }
+    r
+}
+
+fn pass_on(uid: u32, mut client_in: impl Read, client: &UnixStream, vnc: UnixStream) -> std::io::Result<()> {
     let (mut from_vnc, mut to_client) = (vnc.try_clone()?, client.try_clone()?);
     let down = std::thread::spawn(move || {
         let _ = std::io::copy(&mut from_vnc, &mut to_client);

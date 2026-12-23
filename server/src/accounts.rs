@@ -96,7 +96,7 @@ pub fn make_admin(name: &str) -> Result<()> {
     let old = load().map_err(anyhow::Error::msg)?.into_iter().map(|s| s.account).find(|a| a.name == name);
     let account = Account { name: name.into(), role: Role::Admin, locked: false, ..old.unwrap_or_default() };
     let result = save_account(&root, account, None);
-    crate::audit::log("root", &format!("Account {name} zum Admin machen (auf dem Server)"), result.as_ref().err().map(String::as_str));
+    crate::audit::log(rustrack_shared::protocol::AuditKind::Other, "root", &format!("Account {name} zum Admin machen (auf dem Server)"), result.as_ref().err().map(String::as_str));
     result.map_err(anyhow::Error::msg)?;
     println!("{name} ist jetzt Admin.");
     Ok(())

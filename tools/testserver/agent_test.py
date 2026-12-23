@@ -270,6 +270,16 @@ r = admin.ask(meldung()); check("Dateiaktion melden", r == ("done", None), r)
 r = admin.ask(meldung(action="download", to=None, error="abgebrochen")); check("gescheiterte Dateiaktion melden", r == ("done", None), r)
 r = root.ask("audit")[0]["audit"]; check("root sieht, wer was mit Dateien gemacht hat", (r[0]["user"], r[0]["action"], r[0]["error"]) == ("alex", "Herunterladen: /srv/a, /srv/b\ufffdroot", "abgebrochen") and r[1]["action"] == "Verschieben: /srv/a, /srv/b\ufffdroot → /srv/ziel", r[:2])
 check("höchstens 250 Einträge", len(r) <= 250, len(r))
+suche = lambda kind, text, a=root: a.ask({"audit_search": {"kind": kind, "search": text}})
+r2 = suche("file", "ZIEL")[0]["audit"]; check("Protokoll nach Art durchsuchen", len(r2) == 1 and r2[0]["kind"] == "file", r2)
+check("Suche in anderer Art findet das nicht", suche("login", "ziel")[0]["audit"] == [])
+r2 = suche("service", "In die Konsole von")[0]["audit"]; check("Eingaben in Dienst-Konsolen stehen im Protokoll", r2 and all(e["via"] == "RustRack" for e in r2), r2)
+for name, op in [("suchen", {"audit_search": {"kind": None, "search": ""}}), ("Stand der Aufzeichnung", "recording"), ("Aufzeichnung schalten", {"set_recording": {"on": True}}),
+                 ("auditd anhalten", {"service_action": {"unit": "auditd.service", "action": "stop"}})]:
+    r2 = admin.ask(op); check(f"nur root: {name}", r2[0] is None and "nur root" in r2[1], r2)
+check("Aufzeichnung ist von Haus aus aus", root.ask("recording")[0]["recording"] == {"on": False, "problem": None})
+r2 = root.ask({"set_recording": {"on": True}}); check("im Container sagt die Aufzeichnung, dass es nicht geht", r2[0] is None and "Container" in r2[1], r2)
+check("und bleibt aus", root.ask("recording")[0]["recording"]["on"] is False)
 users = {(e["user"], e["error"] is None) for e in r}
 check("Protokoll nennt User, Erfolg und Ablehnung", {("gast", True), ("gast", False), ("alex", True)} <= users and not any("langgenug1" in json.dumps(e) for e in r), users)
 check("Protokoll und Accounts sind nur für root lesbar", sh("cat /var/lib/rustrack/accounts.json 2>&1", "gast").endswith("denied"))

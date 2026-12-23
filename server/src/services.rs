@@ -42,6 +42,9 @@ pub fn act(who: &Who, unit: &str, action: Action) -> Result<(), String> {
     if unit == SERVICE_NAME && action != Action::Start && action != Action::Enable {
         return Err("Der RustRack Agent lässt sich nicht über sich selbst anhalten.".into());
     }
+    if unit.starts_with("audit") && !who.is_root() {
+        return Err("Die Aufzeichnung steuert nur root.".into());
+    }
     sys::run("systemctl", &[action.verb(), "--", unit]).map(drop)
 }
 

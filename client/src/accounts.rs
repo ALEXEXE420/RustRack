@@ -1,16 +1,17 @@
 //! Reiter „Accounts“ (nur für Admins): Accounts anlegen, Rollen und Rechte vergeben, sperren. root sieht hier auch das Protokoll aller Aktionen.
 
 use crate::lang::{english, t, tr};
+use crate::update::newer;
 use crate::format;
 use crate::link::Link;
 use crate::theme::Palette;
-use crate::widgets::{Kind, ask, button, field, icon_button, label_switch, notice, pill, title};
+use crate::widgets::{Kind, ask, button, card, field, icon_button, label_switch, notice, pill, title};
 use gpui_kit::assets::IconName as L;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use rustrack_shared::protocol::{AccountList, AuditEntry};
+use rustrack_shared::protocol::{AccountList, AuditEntry, AuditKind, Recording};
 use rustrack_shared::rights::{Account, Folder, Rights, Role, Scope, Screen, SudoFolder, SudoRule};
 use rustrack_shared::{Op, Reply};
 
@@ -32,13 +33,36 @@ struct Form {
 enum Page {
     List,
     Form(Box<Form>),
-    Audit(Vec<AuditEntry>),
+    Audit,
 }
+
+/// Das Protokoll und wonach es gefiltert ist
+#[derive(Default)]
+struct Audit {
+    entries: Vec<AuditEntry>,
+    /// Die neuesten ohne Suche: Auf Englisch findet der Server die übersetzten Wörter nicht, dann sucht der Client hier.
+    latest: Vec<AuditEntry>,
+    kind: Option<AuditKind>,
+    /// Fehlt bei Agents vor 0.7.0
+    recording: Option<Recording>,
+    busy: bool,
+    /// Zählt die Anfragen, damit eine langsame Antwort keine neuere ersetzt
+    asked: usize,
+}
+
+const KINDS: [(Option<AuditKind>, &str); 5] = [
+    (None, "Alles"),
+    (Some(AuditKind::File), "Dateien"),
+    (Some(AuditKind::Service), "Dienste"),
+    (Some(AuditKind::Login), "Anmeldungen"),
+    (Some(AuditKind::Command), "Befehle"),
+];
 
 pub struct Accounts {
     link: Link,
     list: AccountList,
     page: Page,
+    audit: Audit,
     error: Option<SharedString>,
     /// Filter im Protokoll
     search: Entity<InputState>,
@@ -71,12 +95,14 @@ fn rule_text(r: &SudoRule) -> String {
 impl Accounts {
     pub fn new(link: Link, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(t("User, Datei oder Dienst")));
-        let _sub = cx.subscribe(&search, |_, _, ev: &InputEvent, cx| {
-            if let InputEvent::Change = ev {
-                cx.notify();
+        let _sub = cx.subscribe_in(&search, window, |this, _, ev: &InputEvent, window, cx| {
+            if let InputEvent::Change = ev
+                && matches!(this.page, Page::Audit)
+            {
+                this.load_audit(window, cx);
             }
         });
-        let mut this = Accounts { link, list: AccountList::default(), page: Page::List, error: None, search, english: english(), _sub };
+        let mut this = Accounts { link, list: AccountList::default(), page: Page::List, audit: Audit::default(), error: None, search, english: english(), _sub };
         this.refresh(window, cx);
         this
     }
@@ -89,11 +115,52 @@ impl Accounts {
         });
     }
 
-    fn load_audit(&self, window: &mut Window, cx: &mut Context<Self>) {
-        ask(&self.link, Op::Audit, window, cx, |this: &mut Self, r, _, _| match r {
-            Ok(Reply::Audit(a)) => this.page = Page::Audit(a),
+    /// Ältere Agents können weder suchen noch aufzeichnen; auf unbekannte Fragen antworten sie nie.
+    fn records(&self) -> bool {
+        self.link.agent().is_some_and(|a| !newer("0.7.0", &a.version))
+    }
+
+    fn show_audit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.audit = Audit { asked: self.audit.asked, ..Default::default() };
+        self.search.update(cx, |s, cx| s.set_value("", window, cx));
+        self.page = Page::Audit;
+        self.load_audit(window, cx);
+        if self.records() {
+            self.recording(Op::Recording, window, cx);
+        }
+    }
+
+    fn load_audit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let search = self.search.read(cx).value().trim().to_string();
+        self.audit.asked += 1;
+        let (asked, all) = (self.audit.asked, search.is_empty());
+        let op = if self.records() { Op::AuditSearch { kind: self.audit.kind, search } } else { Op::Audit };
+        ask(&self.link, op, window, cx, move |this: &mut Self, r, _, _| match r {
+            Ok(Reply::Audit(_)) if this.audit.asked != asked => {}
+            Ok(Reply::Audit(a)) => {
+                if all || !this.records() {
+                    this.audit.latest = a.clone();
+                }
+                this.audit.entries = a;
+            }
             Err(e) => this.error = Some(e.into()),
             _ => {}
+        });
+        cx.notify();
+    }
+
+    fn recording(&mut self, op: Op, window: &mut Window, cx: &mut Context<Self>) {
+        ask(&self.link, op, window, cx, |this: &mut Self, r, window, cx| {
+            this.audit.busy = false;
+            match r {
+                Ok(Reply::Recording(r)) => this.audit.recording = Some(r),
+                // Ein- oder ausgeschaltet: neuen Stand holen, auch der Eintrag dazu steht jetzt im Protokoll
+                r => {
+                    this.error = r.err().map(Into::into);
+                    this.recording(Op::Recording, window, cx);
+                    this.load_audit(window, cx);
+                }
+            }
         });
     }
 
@@ -236,7 +303,7 @@ impl Accounts {
                     .when(self.is_root(), |d| {
                         d.child(
                             button("audit", Some(L::ScrollText), t("Protokoll"), Kind::Plain, true, p)
-                                .on_click(cx.listener(|this, _, window, cx| this.load_audit(window, cx))),
+                                .on_click(cx.listener(|this, _, window, cx| this.show_audit(window, cx))),
                         )
                     })
                     .child(
@@ -443,13 +510,15 @@ impl Accounts {
         }))
     }
 
-    fn audit_view(&self, all: &[AuditEntry], p: &Palette, cx: &mut Context<Self>) -> Div {
+    fn audit_view(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
         let needle = self.search.read(cx).value().trim().to_lowercase();
-        let rows: Vec<_> = all
-            .iter()
-            .map(|e| (e, tr(&e.action)))
-            .filter(|(e, text)| needle.is_empty() || e.user.to_lowercase().contains(&needle) || text.to_lowercase().contains(&needle))
-            .collect();
+        let translated = |e: &&AuditEntry| tr(&e.action).to_lowercase().contains(&needle) || (!self.records() && e.user.to_lowercase().contains(&needle));
+        let mut rows: Vec<&AuditEntry> = if self.records() { self.audit.entries.iter().collect() } else { vec![] };
+        if !self.records() || (english() && !needle.is_empty()) {
+            let more: Vec<_> = self.audit.latest.iter().filter(translated).filter(|e| !rows.contains(e)).collect();
+            rows.extend(more);
+            rows.sort_by_key(|e| std::cmp::Reverse(e.time));
+        }
         let head = h_flex()
             .gap(px(8.))
             .child(div().flex_1().child(title(t("Protokoll"))))
@@ -459,9 +528,44 @@ impl Accounts {
                     .on_click(cx.listener(|this, _, window, cx| this.load_audit(window, cx))),
             )
             .child(self.back(t("Zurück"), p, cx));
-        let note = t("Die letzten 250 Aktionen, nur für root sichtbar. Dateiaktionen stehen nur darin, wenn jemand RustRack ab 0.6.0 mit Agent benutzt. Was jemand in eine Konsole tippt oder mit einem anderen Programm macht, fehlt.");
-        v_flex().gap(px(10.)).child(head).child(div().text_size(px(12.5)).text_color(p.text_secondary).child(note)).child(
-            v_flex().children(rows.is_empty().then(|| div().py(px(12.)).text_size(px(12.5)).text_color(p.text_tertiary).child(t("Keine Einträge.")))).children(rows.into_iter().map(|(e, text)| {
+        let small = |text: &'static str| div().text_size(px(12.5)).text_color(p.text_secondary).child(text);
+        let recording = match &self.audit.recording {
+            _ if !self.records() => small(t("Die letzten 250 Aktionen in RustRack, nur für root sichtbar. Was jemand mit einem anderen Programm macht (PuTTY, FileZilla …), zeichnet erst ein Agent ab 0.7.0 auf.")),
+            None => div(),
+            Some(r) => {
+                let on = r.on;
+                let busy = self.audit.busy.then(|| small(t("Einen Moment, das kann eine Minute dauern …")));
+                let switch = label_switch("recording", on, t("Auch aufzeichnen, was an RustRack vorbei geschieht"), p).when(!self.audit.busy, |d| {
+                    d.on_click(cx.listener(move |this, _, window, cx| {
+                        (this.audit.busy, this.error) = (true, None);
+                        this.recording(Op::SetRecording { on: !on }, window, cx);
+                        cx.notify();
+                    }))
+                });
+                let text = if on {
+                    t("Der Server schreibt mit, wer sich anmeldet, Befehle ausführt und Dateien ändert oder überträgt, egal mit welchem Programm. Einträge erscheinen nach einigen Sekunden. Wer sudo hat, kann das umgehen.")
+                } else {
+                    t("Aus: Es fehlt, was jemand mit PuTTY, FileZilla, FTP oder in der Konsole macht. Einschalten installiert bei Bedarf „auditd“ auf dem Server. Befehle werden im Wortlaut gespeichert, auch Passwörter darin. Sag den anderen Usern Bescheid.")
+                };
+                card(p)
+                    .gap(px(8.))
+                    .child(switch)
+                    .child(small(text))
+                    .children(busy)
+                    .children(r.problem.as_ref().map(|e| notice(L::TriangleAlert, p.danger, tr(e), p)))
+            }
+        };
+        let kinds = self.records().then(|| {
+            h_flex().gap(px(6.)).flex_wrap().children(KINDS.into_iter().enumerate().map(|(i, (kind, name))| {
+                pill(("kind", i), tr(name), self.audit.kind == kind, p).on_click(cx.listener(move |this, _, window, cx| {
+                    this.audit.kind = kind;
+                    this.load_audit(window, cx);
+                }))
+            }))
+        });
+        let via = |v: &str| v.split(" · ").map(tr).collect::<Vec<_>>().join(" · ");
+        v_flex().gap(px(10.)).child(head).child(recording).children(kinds).child(
+            v_flex().children(rows.is_empty().then(|| div().py(px(12.)).text_size(px(12.5)).text_color(p.text_tertiary).child(t("Keine Einträge.")))).children(rows.into_iter().map(|e| {
                 h_flex()
                     .items_start()
                     .gap(px(12.))
@@ -475,9 +579,10 @@ impl Accounts {
                         v_flex()
                             .flex_1()
                             .min_w_0()
-                            .child(SharedString::from(text))
+                            .child(SharedString::from(tr(&e.action)))
                             .children(e.error.clone().map(|e| div().text_color(p.danger).child(SharedString::from(tr(&e))))),
                     )
+                    .children((!e.via.is_empty()).then(|| div().w(px(170.)).flex_shrink_0().truncate().text_color(p.text_tertiary).child(SharedString::from(via(&e.via)))))
             })),
         )
     }
@@ -493,7 +598,7 @@ impl Render for Accounts {
         let page = match &self.page {
             Page::List => self.list_view(&p, cx),
             Page::Form(f) => self.form_view(f, &p, cx),
-            Page::Audit(a) => self.audit_view(a, &p, cx),
+            Page::Audit => self.audit_view(&p, cx),
         };
         let error = self.error.clone().map(|e| {
             notice(L::TriangleAlert, p.danger, tr(&e), &p).id("error").cursor_pointer().on_click(cx.listener(|this, _, _, cx| {

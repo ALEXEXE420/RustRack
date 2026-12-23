@@ -40,6 +40,11 @@ pub enum Op {
     DeleteAccount { name: String, with_user: bool },
     /// Die letzten Aktionen aller Accounts, nur für root
     Audit,
+    /// Dasselbe gefiltert, auf dem Server durchsucht (ab Agent 0.7.0). Ohne `kind`: alles außer Befehlen.
+    AuditSearch { kind: Option<AuditKind>, search: String },
+    /// Ob der Server auch mitschreibt, was am Agent vorbei geschieht (ab Agent 0.7.0)
+    Recording,
+    SetRecording { on: bool },
     /// Dateien laufen über SFTP am Agent vorbei: Der Client meldet, was er damit gemacht hat (ab Agent 0.6.0).
     Report(FileReport),
     SudoFiles,
@@ -160,6 +165,30 @@ pub struct AuditEntry {
     pub action: String,
     /// `None` = ausgeführt, sonst der Grund der Ablehnung
     pub error: Option<String>,
+    /// Auf welchem Weg, z. B. „SFTP · 203.0.113.5“
+    #[serde(default)]
+    pub via: String,
+    #[serde(default)]
+    pub kind: AuditKind,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AuditKind {
+    #[default]
+    Other,
+    File,
+    /// Dienste und Prozesse
+    Service,
+    Login,
+    Command,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Recording {
+    pub on: bool,
+    /// Eingeschaltet, aber gerade fehlt etwas
+    pub problem: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -185,6 +214,7 @@ pub enum Reply {
     Spec(Spec),
     Accounts(AccountList),
     Audit(Vec<AuditEntry>),
+    Recording(Recording),
     Files(Vec<String>),
     Screen(ScreenStatus),
     /// `input`: darf Befehle eingeben, sonst nur zusehen

@@ -96,11 +96,33 @@ Jeder Account ist ein Linux-User. Das Passwort steht deshalb nur als Hash in `/e
   vergeben, keine Dienste als root oder als User mit sudo anlegen und andere Admins oder User mit sudo nicht übernehmen. Darf root
   sich nicht über SSH anmelden, geht es auf dem Server: `sudo rustrack-agent make-admin <Name>`.
 - Das gilt innerhalb von RustRack. Wer auf dem Server selbst sudo hat, ist dort für Linux root.
-- **Protokoll, nur für root:** Unter Accounts → Protokoll stehen die letzten 250 Aktionen: wer Dateien hoch- oder heruntergeladen,
-  verschoben, umbenannt, kopiert, gelöscht, geöffnet oder bearbeitet hat, wer Dienste gestartet oder gestoppt, Prozesse beendet oder
-  Accounts geändert hat. Die Datei dazu: `/var/lib/rustrack/audit.log`. Dateiaktionen meldet das Programm (ab 0.6.0)
-  dem Agent. Was jemand in eine Konsole tippt oder mit einem anderen Programm macht, fehlt deshalb. Wer auf dem Server sudo hat,
-  kann die Datei auch ohne RustRack lesen.
+- **Protokoll, nur für root:** Unter Accounts → Protokoll stehen die letzten 250 Aktionen, auf Wunsch nur Dateien, Dienste, Anmeldungen
+  oder Befehle. Die Suche geht über das ganze gespeicherte Protokoll. Es liegt in `/var/lib/rustrack/audit.log` und `commands.log`
+  (je bis zu 8 MB, danach fallen die ältesten Einträge weg).
+
+### Aufzeichnen, was an RustRack vorbei geschieht
+
+Ohne Aufzeichnung stehen im Protokoll nur Aktionen in RustRack. Mit dem Schalter auf der Protokollseite (nur root, von Haus aus aus)
+schreibt der Linux-Kernel über `auditd` mit, egal welches Programm jemand benutzt:
+
+- An- und Abmeldungen mit IP-Adresse und abgelehnte Anmeldungen (je User und Adresse höchstens eine in der Stunde),
+- jeden Befehl aus PuTTY, `ssh`, der RustRack-Konsole und dem Bildschirm, auch nach `sudo` und `su` unter dem Namen dessen, der sich
+  angemeldet hat, dazu Cron-Jobs und Hintergrunddienste der User (gleiche nur einmal am Tag),
+- Hoch- und Herunterladen, Löschen, Verschieben, Umbenennen über FileZilla, WinSCP, scp, rsync, FTP (vsftpd, ProFTPD, Pure-FTPd) und
+  Samba, und was andere Programme an Dateien ändern.
+
+Das Einschalten installiert bei Bedarf `auditd` und legt Regeln in `/etc/audit/rules.d/70-rustrack.rules` ab; Ausschalten entfernt die
+Regeln wieder, `auditd` bleibt. An den SSH-Einstellungen ändert sich nichts.
+
+Was man wissen sollte:
+
+- **Nicht lückenlos.** Wer root ist oder sudo hat, kann das Protokoll abschalten oder löschen. Abschalten steht meist noch darin, und
+  der Agent schaltet die Aufzeichnung nach spätestens einer Minute wieder ein. Aktionen in Web-Panels, Datenbanken, Docker-Containern
+  oder über NFS lassen sich oft keiner Person zuordnen und fehlen. Reines Lesen (`cat`) steht nur als Befehl da.
+- **Passwörter:** Befehle und Eingaben in Dienst-Konsolen stehen im Wortlaut im Protokoll. Übliche Angaben wie `--password=…` werden
+  verdeckt, andere nicht. Lesen können sie root und alle mit sudo.
+- **Bescheid sagen:** Wer andere auf den Server lässt, sollte ihnen sagen, dass aufgezeichnet wird. Je nach Land ist das Pflicht.
+- **Container** (LXC, OpenVZ, Docker) dürfen den Kernel nicht überwachen. Dort sagt der Schalter, dass es nicht geht.
 
 ## Konsolen
 
