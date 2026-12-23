@@ -10,7 +10,7 @@ use rustrack_shared::{AgentInfo, BRIDGE_COMMAND, Op, PROTOCOL_VERSION, Reply, Re
 use russh_sftp::client::SftpSession;
 use std::collections::HashMap;
 use std::future::Future;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
@@ -26,6 +26,8 @@ struct Inner {
     ssh: Ssh,
     target: Target,
     agent: Option<AgentInfo>,
+    /// Ohne Agent verbunden, obwohl einer auf dem Server läuft
+    unused_agent: AtomicBool,
     rights: Rights,
     tx: mpsc::UnboundedSender<String>,
     waiting: Mutex<HashMap<u64, oneshot::Sender<Answer>>>,
@@ -55,6 +57,7 @@ impl Link {
             ssh,
             target,
             agent,
+            unused_agent: AtomicBool::new(false),
             rights,
             tx,
             waiting: Mutex::default(),
@@ -66,6 +69,12 @@ impl Link {
 
     pub fn agent(&self) -> Option<&AgentInfo> {
         self.0.agent.as_ref()
+    }
+    pub fn unused_agent(&self) -> bool {
+        self.0.unused_agent.load(Ordering::Relaxed)
+    }
+    pub fn set_unused_agent(&self, there: bool) {
+        self.0.unused_agent.store(there, Ordering::Relaxed);
     }
     pub fn rights(&self) -> &Rights {
         &self.0.rights

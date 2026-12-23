@@ -107,6 +107,12 @@ pub const EN: &[(&str, &str)] = &[
     ("{}@{} · ohne Agent", "{}@{} · without agent"),
     ("Agent aktualisieren", "Update agent"),
     ("Agent installieren", "Install agent"),
+    ("Mit Agent verbinden", "Connect with agent"),
+    ("Bildschirm und Accounts fehlen, weil du ohne Agent verbunden bist.", "Screen and Accounts are missing because you are connected without the agent."),
+    ("Bildschirm und Accounts fehlen: Deine Rolle ist „{}“. Ändern kann das ein Admin.", "Screen and Accounts are missing: Your role is “{}”. An admin can change that."),
+    ("Hauptkonsole {}", "Main console {}"),
+    ("Neue Konsole", "New console"),
+    ("Mehr Konsolen gleichzeitig gehen nicht. Schließe zuerst eine mit dem X.", "No more consoles can be open at once. Close one with the X first."),
     ("Trennen", "Disconnect"),
     // Aussehen
     ("Aussehen", "Appearance"),

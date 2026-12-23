@@ -447,6 +447,7 @@ async fn without_agent(ssh: &Ssh, t: &Target, mut rx: mpsc::UnboundedReceiver<Cm
     let raw = Raw::from_dump(&first.out)
         .with_context(|| format!("Die Werte von {} sind nicht lesbar (ps und cat werden gebraucht). {}", t.host, first.err))?;
     let link = Link::new(ssh.clone(), t.clone(), None, mpsc::unbounded_channel().0);
+    link.set_unused_agent(matches!(agent_state(ssh).await, Ok(None)));
     let _ = up.unbounded_send(Update::Ready(link.clone()));
     let show = |s: Snapshot| {
         link.set_last(s.clone());

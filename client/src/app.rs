@@ -1011,6 +1011,7 @@ impl App {
             Some(Phase::AgentNeeded(a)) => centered(self.agent_view(a, p, cx)),
             Some(Phase::Ready(w)) => {
                 let agent = w.read(cx).link.agent().cloned();
+                let unused = w.read(cx).link.unused_agent();
                 let outdated = agent.as_ref().is_some_and(|a| a.rights.accounts && update::newer(update::VERSION, &a.version));
                 let info = match &agent {
                     Some(a) => format!("{} · {} ({}) · Agent {}", a.os, a.user, t(a.role.label()), a.version),
@@ -1033,7 +1034,7 @@ impl App {
                             )
                             .when(agent.is_none(), |d| {
                                 d.child(
-                                    button("agent-add", Some(L::Download), t("Agent installieren"), Kind::Primary, true, p)
+                                    button("agent-add", Some(if unused { L::Server } else { L::Download }), if unused { t("Mit Agent verbinden") } else { t("Agent installieren") }, Kind::Primary, true, p)
                                         .on_click(cx.listener(|this, _, window, cx| this.add_agent(window, cx))),
                                 )
                             })

@@ -1,6 +1,7 @@
-//! Reiter „Konsole“: die Hauptkonsole (SSH) und je ein Tab für jeden Dienst, den RustRack angelegt hat, z. B. Spieleserver.
+//! Reiter „Konsole“: eine oder mehrere Hauptkonsolen (SSH) und je ein Tab für jeden Dienst, den RustRack angelegt hat, z. B. Spieleserver.
 
 use crate::lang::{t, tr};
+use crate::tf;
 use crate::link::Link;
 use crate::terminal::{Source, Terminal};
 use crate::theme::Palette;
@@ -18,9 +19,26 @@ use std::time::Duration;
 #[derive(Clone, PartialEq)]
 enum Tab {
     Main,
-    /// Shell in einem bestimmten Ordner, aus dem Reiter Dateien geöffnet
+    /// Weitere Hauptkonsole oder Shell in einem Ordner, aus dem Reiter Dateien geöffnet
     Shell(u32),
     Service(String),
+}
+
+/// SSH-Server erlauben je Verbindung meist zehn Sitzungen. Der Rest bleibt für Agent, Dateien, Übertragungen und Bildschirm.
+const MAX_OPEN: usize = 5;
+
+/// Eine zusätzliche Shell
+struct Shell {
+    n: u32,
+    /// `None`: weitere Hauptkonsole, mit ihrer Nummer im Namen
+    dir: Option<String>,
+    number: u32,
+    term: Entity<Terminal>,
+}
+
+/// Kleinste freie Nummer ab 2: Die erste Hauptkonsole hat keine.
+fn free_number(used: &[u32]) -> u32 {
+    (2..).find(|n| !used.contains(n)).unwrap_or(2)
 }
 
 pub struct Consoles {
@@ -31,8 +49,7 @@ pub struct Consoles {
     services: Vec<Service>,
     /// offene Dienst-Konsolen; sie laufen weiter, wenn man den Tab wechselt
     open: HashMap<String, Entity<Terminal>>,
-    /// zusätzliche Shells: Nummer, Ordner, Konsole
-    shells: Vec<(u32, String, Entity<Terminal>)>,
+    shells: Vec<Shell>,
     next_shell: u32,
     active: Tab,
     loaded: bool,
@@ -120,6 +137,7 @@ impl Consoles {
         if let Tab::Service(unit) = &tab
             && !self.open.contains_key(unit)
         {
+            self.make_room();
             let pid = self.services.iter().find(|s| s.unit == *unit).map_or(0, |s| s.pid);
             let t = cx.new(|cx| Terminal::new(self.link.clone(), Source::Service { unit: unit.clone(), pid }, window, cx));
             self.open.insert(unit.clone(), t);
@@ -138,30 +156,51 @@ impl Consoles {
     fn current(&self) -> Option<&Entity<Terminal>> {
         match &self.active {
             Tab::Service(unit) => self.open.get(unit),
-            Tab::Shell(n) => self.shells.iter().find(|s| s.0 == *n).map(|s| &s.2),
+            Tab::Shell(n) => self.shells.iter().find(|s| s.n == *n).map(|s| &s.term),
             Tab::Main => self.main.as_ref(),
         }
     }
 
-    /// Neuer Tab mit einer Shell, die in `dir` beginnt
-    pub fn open_shell(&mut self, dir: String, window: &mut Window, cx: &mut Context<Self>) {
+    /// Schließt im Hintergrund offene Dienst-Konsolen, wenn es zu viele werden: Ihren Verlauf hat der Server, beim nächsten Klick ist
+    /// alles wieder da. Falsch, wenn trotzdem kein Platz ist.
+    fn make_room(&mut self) -> bool {
+        let count = |s: &Self| usize::from(s.main.is_some()) + s.shells.len() + s.open.len();
+        while count(self) >= MAX_OPEN {
+            let spare = self.open.keys().find(|u| self.active != Tab::Service(u.to_string())).cloned();
+            let Some(unit) = spare else { return false };
+            self.open.remove(&unit);
+        }
+        true
+    }
+
+    /// Neuer Tab mit einer Shell: in `dir`, sonst eine weitere Hauptkonsole
+    pub fn open_shell(&mut self, dir: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         if !self.link.rights().console {
+            return;
+        }
+        if !self.make_room() {
+            self.error = Some(t("Mehr Konsolen gleichzeitig gehen nicht. Schließe zuerst eine mit dem X.").into());
+            self.focus(window, cx);
+            cx.notify();
             return;
         }
         let n = self.next_shell;
         self.next_shell += 1;
-        let t = cx.new(|cx| Terminal::new_in(self.link.clone(), Source::Shell, Some(dir.clone()), window, cx));
-        self.shells.push((n, dir, t));
+        let term = cx.new(|cx| Terminal::new_in(self.link.clone(), Source::Shell, dir.clone(), window, cx));
+        let number = if dir.is_none() { free_number(&self.shells.iter().map(|s| s.number).collect::<Vec<_>>()) } else { 0 };
+        self.shells.push(Shell { n, dir, number, term });
         self.select(Tab::Shell(n), window, cx);
     }
 
     fn close_shell(&mut self, n: u32, window: &mut Window, cx: &mut Context<Self>) {
         // Die Sitzung endet, sobald niemand mehr die Konsole hält
-        self.shells.retain(|s| s.0 != n);
+        self.error = None;
+        self.shells.retain(|s| s.n != n);
         if self.active == Tab::Shell(n) {
-            let next = self.shells.last().map(|s| Tab::Shell(s.0)).unwrap_or(Tab::Main);
+            let next = self.shells.last().map(|s| Tab::Shell(s.n)).unwrap_or(Tab::Main);
             self.select(next, window, cx);
         }
+        self.focus(window, cx);
         cx.notify();
     }
 
@@ -183,10 +222,15 @@ impl Render for Consoles {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::current(cx);
         let main = self.main.is_some().then(|| (Tab::Main, SharedString::from(t("Hauptkonsole")), None));
-        let shells = self.shells.iter().map(|(n, dir, _)| {
-            let name = if dir == "/" { "/" } else { dir.trim_end_matches('/').rsplit('/').next().unwrap_or(dir) };
-            (Tab::Shell(*n), SharedString::from(name.to_string()), None)
+        let shells = self.shells.iter().map(|s| {
+            let name = match s.dir.as_deref() {
+                None => tf!("Hauptkonsole {}", s.number),
+                Some("/") => "/".into(),
+                Some(dir) => dir.trim_end_matches('/').rsplit('/').next().unwrap_or(dir).to_string(),
+            };
+            (Tab::Shell(s.n), SharedString::from(name), None)
         });
+        let folders: Vec<u32> = self.shells.iter().filter(|s| s.dir.is_some()).map(|s| s.n).collect();
         let services = self.services.iter().map(|s| {
             let dot = match s.active.as_str() {
                 "active" => p.ok,
@@ -220,8 +264,8 @@ impl Render for Consoles {
                     .when(!on, |d| d.text_color(p.text_secondary).hover(move |s| s.bg(hover)))
                     .map(|d| match (dot, shell) {
                         (Some(c), _) => d.child(div().size(px(8.)).rounded_full().bg(c)),
-                        (None, Some(_)) => d.child(Icon::new(L::Folder).size(px(14.))),
-                        (None, None) => d.child(Icon::new(L::SquareTerminal).size(px(14.))),
+                        (None, Some(n)) if folders.contains(&n) => d.child(Icon::new(L::Folder).size(px(14.))),
+                        (None, _) => d.child(Icon::new(L::SquareTerminal).size(px(14.))),
                     })
                     .child(label)
                     .when_some(shell, |d, n| {
@@ -261,6 +305,12 @@ impl Render for Consoles {
                     .pb(px(4.))
                     .gap(px(4.))
                     .children(tabs)
+                    .when(self.main.is_some(), |d| {
+                        d.child(
+                            button("new-console", Some(L::Plus), t("Neue Konsole"), Kind::Plain, true, &p)
+                                .on_click(cx.listener(|this, _, window, cx| this.open_shell(None, window, cx))),
+                        )
+                    })
                     .when(show_hint, |d| {
                         d.child(hint("Server, die du unter „Autostart → Neuer Dienst“ anlegst, bekommen hier einen eigenen Tab.").pl(px(8.)))
                     }),
@@ -283,7 +333,12 @@ impl Render for Consoles {
 
 #[cfg(test)]
 mod tests {
-    use super::{Rights, Scope, Service, with_console};
+    use super::{Rights, Scope, Service, free_number, with_console};
+
+    #[test]
+    fn closed_consoles_free_their_number() {
+        assert_eq!((free_number(&[]), free_number(&[2, 3]), free_number(&[0, 3])), (2, 4, 2));
+    }
 
     #[test]
     fn only_allowed_own_services_get_a_tab() {

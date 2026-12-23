@@ -127,7 +127,7 @@ Was man wissen sollte:
 
 ## Konsolen
 
-Der Reiter „Konsole“ hat eine Hauptkonsole (SSH) und je einen Tab für jeden Dienst, den RustRack angelegt hat. systemd startet so
+Der Reiter „Konsole“ hat eine Hauptkonsole (SSH), mit „Neue Konsole“ weitere daneben (bis zu fünf je Server), und je einen Tab für jeden Dienst, den RustRack angelegt hat. systemd startet so
 einen Dienst über `rustrack-agent console`: Das gibt dem Befehl ein eigenes Terminal und merkt sich die letzten Ausgaben. Der Dienst
 läuft deshalb weiter, wenn das Fenster zugeht oder der Agent neu startet.
 

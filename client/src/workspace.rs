@@ -1,6 +1,7 @@
 //! Arbeitsfläche eines verbundenen Servers: die Reiter. Was der Account nicht darf, fehlt.
 
 use crate::lang::t;
+use crate::tf;
 use crate::accounts::Accounts;
 use crate::consoles::{self, Consoles};
 use crate::files::{Files, OpenTerminal, ToAutostart};
@@ -74,6 +75,18 @@ impl Workspace {
         v
     }
 
+    /// Warum Reiter fehlen: Sonst sucht man sie vergeblich.
+    fn missing(&self) -> Option<SharedString> {
+        let r = self.link.rights();
+        match self.link.agent() {
+            None => Some(t("Bildschirm und Accounts fehlen, weil du ohne Agent verbunden bist.").into()),
+            Some(a) if !r.accounts && r.screen == Screen::None => {
+                Some(tf!("Bildschirm und Accounts fehlen: Deine Rolle ist „{}“. Ändern kann das ein Admin.", t(a.role.label())).into())
+            }
+            Some(_) => None,
+        }
+    }
+
     fn open(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
         self.tab = tab;
         let link = self.link.clone();
@@ -99,7 +112,7 @@ impl Workspace {
                     cx.subscribe_in(&files, window, |this, _, t: &OpenTerminal, window, cx| {
                         this.open(Tab::Console, window, cx);
                         if let Some(c) = &this.console {
-                            c.update(cx, |c, cx| c.open_shell(t.0.clone(), window, cx));
+                            c.update(cx, |c, cx| c.open_shell(Some(t.0.clone()), window, cx));
                         }
                     })
                     .detach();
@@ -155,9 +168,10 @@ impl Render for Workspace {
         v_flex()
             .size_full()
             .child(
-                h_flex().flex_shrink_0().px(px(18.)).pt(px(10.)).child(
-                    h_flex().p(px(3.)).gap(px(2.)).rounded_full().bg(p.tile_bg).border_1().border_color(p.border).children(tabs),
-                ),
+                h_flex().flex_shrink_0().px(px(18.)).pt(px(10.)).gap(px(14.)).child(
+                    h_flex().flex_shrink_0().p(px(3.)).gap(px(2.)).rounded_full().bg(p.tile_bg).border_1().border_color(p.border).children(tabs),
+                )
+                .children(self.missing().map(|m| div().flex_1().min_w_0().text_size(px(12.)).text_color(p.text_secondary).child(m))),
             )
             .child(div().flex_1().min_h_0().child(view))
     }
