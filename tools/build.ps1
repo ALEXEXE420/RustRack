@@ -30,6 +30,11 @@ if ($Dev) {
     try { cargo $tc build @hide --release -p rustrack } finally { Remove-Item Env:RUSTRACK_EMBED_AGENTS }
     if ($LASTEXITCODE) { exit $LASTEXITCODE }
     New-Item -ItemType Directory -Force dist | Out-Null
+    # Läuft RustRack noch (auch als --mcp für einen KI-Assistenten), ist die Datei gesperrt, lässt sich aber beiseitelegen.
+    # RustRack räumt die alten Fassungen beim Start weg.
+    Remove-Item 'dist\RustRack.exe*.alt' -Force -ErrorAction SilentlyContinue
+    if (Test-Path 'dist\RustRack.exe') { Move-Item 'dist\RustRack.exe' "dist\RustRack.exe.$PID.alt" }
     Copy-Item 'target\release\rustrack.exe' 'dist\RustRack.exe' -Force
+    Remove-Item 'dist\RustRack.exe*.alt' -Force -ErrorAction SilentlyContinue
     Write-Host 'Fertig: dist\RustRack.exe'
 }
