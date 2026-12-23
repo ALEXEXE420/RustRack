@@ -168,6 +168,16 @@ fn changed(text: &str, style: Style, exe: Option<&str>) -> Result<String> {
 fn changed_json(text: &str, style: Style, exe: Option<&str>) -> Result<String> {
     let mut root: Value = if text.trim().is_empty() { json!({}) } else { serde_json::from_str(text)? };
     let all = root.as_object_mut().context("kein JSON-Objekt")?;
+    // Claude Code kennt auch Einträge je Projekt. Sie gehen dort vor, ein veralteter würde den neuen also verdecken
+    let mut projects = false;
+    if style == Style::ClaudeCode {
+        for p in all.get_mut("projects").and_then(Value::as_object_mut).into_iter().flat_map(|p| p.values_mut()) {
+            projects |= p.get_mut("mcpServers").and_then(Value::as_object_mut).is_some_and(|servers| {
+                let stale = servers.get(NAME).is_some_and(|mine| exe.is_none() || mine.get("command").and_then(Value::as_str) != exe);
+                stale && servers.shift_remove(NAME).is_some()
+            });
+        }
+    }
     match exe {
         Some(exe) => {
             let servers = all.entry("mcpServers").or_insert_with(|| json!({})).as_object_mut().context("mcpServers ist kein Objekt")?;
@@ -175,14 +185,14 @@ fn changed_json(text: &str, style: Style, exe: Option<&str>) -> Result<String> {
             // Was jemand selbst ergänzt hat, etwa ein Zeitlimit, bleibt
             let mine = mine.as_object_mut().context("rustrack ist kein Objekt")?;
             let Value::Object(want) = entry(style, exe) else { bail!("kein Objekt") };
-            if want.iter().all(|(k, v)| mine.get(k) == Some(v)) {
+            if !projects && want.iter().all(|(k, v)| mine.get(k) == Some(v)) {
                 return Ok(text.to_string());
             }
             mine.extend(want);
         }
         None => {
             let gone = all.get_mut("mcpServers").and_then(Value::as_object_mut).and_then(|s| s.shift_remove(NAME));
-            if gone.is_none() {
+            if gone.is_none() && !projects {
                 return Ok(text.to_string());
             }
         }
@@ -300,6 +310,18 @@ mod tests {
             let off = changed(&on, style, None).unwrap();
             assert_eq!(off.replace("1.10", "1.1"), old.replace("1.10", "1.1"), "{style:?}");
         }
+    }
+
+    #[test]
+    fn stale_project_entries_do_not_hide_the_new_one() {
+        let old = r#"{"mcpServers":{"rustrack":{"type":"stdio","command":"neu","args":["--mcp"]}},
+            "projects":{"p":{"mcpServers":{"rustrack":{"command":"weg"},"andere":{"command":"x"}}},"q":{}}}"#;
+        assert_eq!(state_in(old, Style::ClaudeCode, "neu").unwrap(), State::Stale);
+        let on = changed(old, Style::ClaudeCode, Some("neu")).unwrap();
+        assert_eq!(state_in(&on, Style::ClaudeCode, "neu").unwrap(), State::On);
+        let v: Value = serde_json::from_str(&on).unwrap();
+        assert_eq!(v["projects"]["p"]["mcpServers"], json!({"andere": {"command": "x"}}));
+        assert_eq!(v["mcpServers"]["rustrack"]["command"], "neu");
     }
 
     #[test]

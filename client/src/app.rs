@@ -723,7 +723,7 @@ impl App {
     fn set_assistant(&mut self, i: usize, on: bool, cx: &mut Context<Self>) {
         let Some(a) = self.assistants.0.get(i) else { return };
         let note = match a.set(on) {
-            Ok(()) if on => (true, tf!("RustRack ist in {} eingetragen. Starte {} jetzt neu.", a.name, a.name)),
+            Ok(()) if on => (true, tf!("RustRack ist in {} eingetragen. Beende {} jetzt ganz, auch das Symbol neben der Uhr, und starte es neu.", a.name, a.name)),
             Ok(()) => (true, tf!("RustRack ist aus {} entfernt.", a.name)),
             Err(e) => (false, format!("{e:#}")),
         };

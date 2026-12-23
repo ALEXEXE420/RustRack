@@ -65,7 +65,7 @@ pub const EN: &[(&str, &str)] = &[
     ("Verbinde hier die KI-Programme, die RustRack benutzen sollen, und starte sie danach neu:", "Connect the AI programs that should use RustRack here, then restart them:"),
     ("Auf diesem PC nicht gefunden: {}", "Not found on this PC: {}"),
     ("Ein anderes KI-Programm? Dort in den MCP-Einstellungen das hier eintragen. Es muss auf diesem PC laufen: Webseiten wie ChatGPT oder Grok im Browser können RustRack nicht starten.", "Another AI program? Add this in its MCP settings. It has to run on this PC: websites such as ChatGPT or Grok in the browser cannot start RustRack."),
-    ("RustRack ist in {} eingetragen. Starte {} jetzt neu.", "RustRack has been added to {}. Restart {} now."),
+    ("RustRack ist in {} eingetragen. Beende {} jetzt ganz, auch das Symbol neben der Uhr, und starte es neu.", "RustRack has been added to {}. Now quit {} completely, including the icon next to the clock, and start it again."),
     ("RustRack ist aus {} entfernt.", "RustRack has been removed from {}."),
     ("kein Ordner", "no folder"),
     ("Die Datei {} ist anders aufgebaut als erwartet und bleibt unverändert", "The file {} is not structured as expected and stays unchanged"),
