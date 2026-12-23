@@ -2,6 +2,7 @@
 
 mod accounts;
 mod app;
+mod assistants;
 mod connect;
 mod consoles;
 mod editor;

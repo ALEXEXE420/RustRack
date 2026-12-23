@@ -1,6 +1,6 @@
 //! MCP-Server für KI-Assistenten.
 //!
-//! Der Assistent startet `RustRack --mcp`. Dieser kleine Prozess reicht nur weiter: an das offene RustRack-Fenster, über einen
+//! Der Assistent startet `RustRack --mcp`. Dieser kleine Prozess reicht Aufrufe nur weiter: an das offene RustRack-Fenster, über einen
 //! Kanal, den nur derselbe Benutzer erreicht. Die Anmeldungen bleiben so im Fenster, der Assistent sieht nie ein Passwort. Er hat
 //! genau die Rechte des angemeldeten Accounts, und alles, was etwas verändert, muss der Nutzer im Fenster erlauben.
 
@@ -21,7 +21,8 @@ use std::pin::Pin;
 use std::sync::{LazyLock, Mutex};
 use std::task::{Context, Poll};
 use std::time::Duration;
-use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use serde_json::Value;
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, ReadBuf, ReadHalf, WriteHalf};
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
@@ -36,6 +37,12 @@ pub struct Question {
 
 /// Verbundene Server nach Anzeigenamen; das Fenster hält sie aktuell.
 pub static SERVERS: LazyLock<Mutex<BTreeMap<String, Link>>> = LazyLock::new(Mutex::default);
+
+/// Ob dieser Prozess das Fenster ist und nicht nur vermittelt
+static IN_WINDOW: Mutex<bool> = Mutex::new(false);
+
+const CLOSED: &str = "RustRack ist nicht erreichbar. Bitte den Nutzer, das RustRack-Fenster zu öffnen, unter Einstellungen „Assistenten \
+                      erlauben“ einzuschalten und sich mit einem Server zu verbinden. Danach denselben Aufruf noch einmal versuchen.";
 
 #[derive(Clone)]
 pub struct Mcp {
@@ -55,6 +62,8 @@ pub struct ServerArg {
 #[schemars(crate = "rmcp::schemars")]
 pub struct KillArg {
     server: String,
+    // Ohne „format: uint32“, das nicht jeder Anbieter kennt
+    #[schemars(schema_with = "whole_number")]
     pid: u32,
     #[schemars(description = "true = sofort beenden (SIGKILL), sonst darf der Prozess aufräumen")]
     #[serde(default)]
@@ -101,10 +110,17 @@ pub struct CommandArg {
     befehl: String,
 }
 
+fn whole_number(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({"type": "integer", "description": "PID aus prozesse"})
+}
+
 type Out = Result<String, String>;
 
 fn link(name: &str) -> Result<Link, String> {
     let all = SERVERS.lock().unwrap();
+    if !*IN_WINDOW.lock().unwrap() {
+        return Err(CLOSED.into());
+    }
     all.get(name).cloned().ok_or_else(|| {
         let known = all.keys().cloned().collect::<Vec<_>>().join(", ");
         format!("„{name}“ ist nicht verbunden. Verbunden: {}", if known.is_empty() { "kein Server" } else { &known })
@@ -149,6 +165,9 @@ impl Mcp {
 
     #[tool(description = "Listet die in RustRack verbundenen Linux-Server mit Auslastung", annotations(read_only_hint = true))]
     async fn server_auflisten(&self) -> Out {
+        if !*IN_WINDOW.lock().unwrap() {
+            return Err(CLOSED.into());
+        }
         let all = SERVERS.lock().unwrap().clone();
         if all.is_empty() {
             return Ok("Kein Server verbunden. Der Nutzer muss sich im RustRack-Fenster mit einem Server verbinden.".into());
@@ -235,7 +254,6 @@ impl Mcp {
         let text = tf!("{}: Datei „{}“ schreiben ({} Zeichen):\n{}", a.server, visible(&a.pfad, 300), a.inhalt.chars().count(), visible(&a.inhalt, 600));
         self.confirm(&stop, text).await?;
         let r = async {
-            use tokio::io::AsyncWriteExt;
             let mut f = l.sftp().await?.create(a.pfad.as_str()).await?;
             f.write_all(a.inhalt.as_bytes()).await?;
             f.shutdown().await?;
@@ -307,6 +325,7 @@ async fn assistant(stream: impl AsyncRead + AsyncWrite + Send + 'static, ask: Un
 }
 
 pub fn serve() -> (Serving, UnboundedReceiver<Question>) {
+    *IN_WINDOW.lock().unwrap() = true;
     let (ask, questions) = unbounded();
     let task = RUNTIME.spawn(async move {
         // Endet die Aufgabe, enden damit auch alle offenen Verbindungen
@@ -355,6 +374,13 @@ mod channel {
     }
 
     pub async fn connect() -> std::io::Result<NamedPipeClient> {
+        // Zwischen zwei Assistenten ist kurz kein Platz frei (ERROR_PIPE_BUSY)
+        for _ in 0..20 {
+            match ClientOptions::new().open(name()) {
+                Err(e) if e.raw_os_error() == Some(231) => tokio::time::sleep(std::time::Duration::from_millis(50)).await,
+                r => return r,
+            }
+        }
         ClientOptions::new().open(name())
     }
 }
@@ -390,21 +416,118 @@ mod channel {
     }
 }
 
-/// `RustRack --mcp`: verbindet Ein- und Ausgabe mit dem offenen Fenster.
-pub fn relay() -> i32 {
-    let r = RUNTIME.block_on(async {
-        let pipe = channel::connect().await?;
-        let (mut r, mut w) = tokio::io::split(pipe);
-        let (mut stdin, mut stdout) = (tokio::io::stdin(), tokio::io::stdout());
+/// Kennung der eigenen Begrüßung am Fenster; deren Antwort geht den Assistenten nichts an.
+const HELLO: &str = "rustrack-hello";
+
+/// Verbindung zum Fenster samt der Anfragen, die dort noch offen sind
+struct WindowEnd<S> {
+    lines: tokio::io::Lines<BufReader<ReadHalf<S>>>,
+    write: WriteHalf<S>,
+    open: Vec<Value>,
+}
+
+async fn send(w: &mut (impl AsyncWrite + Unpin), line: &str) -> std::io::Result<()> {
+    w.write_all(format!("{line}\n").as_bytes()).await?;
+    w.flush().await
+}
+
+/// Vermittelt zwischen Assistent und Fenster. Begrüßung und Liste der Werkzeuge beantwortet dieser Prozess selbst: Assistenten
+/// fragen nur beim eigenen Start danach, und dann ist RustRack oft noch zu. Erst ein Aufruf braucht das Fenster; es darf
+/// zwischendurch auch neu starten. Endet der Assistent, endet diese Funktion und mit ihr die Verbindung, also auch jede Rückfrage.
+async fn mediate<S, F>(input: impl AsyncRead + Unpin, mut output: impl AsyncWrite + Unpin, connect: impl Fn() -> F) -> std::io::Result<()>
+where
+    S: AsyncRead + AsyncWrite + Send + 'static,
+    F: Future<Output = std::io::Result<S>>,
+{
+    let (near, far) = tokio::io::duplex(1 << 20);
+    // In diesem Prozess ist nie ein Server verbunden; dieser Teil kann also nichts ausführen
+    tokio::spawn(assistant(far, unbounded().0));
+    let (r, mut local_in) = tokio::io::split(near);
+    let mut local_out = BufReader::new(r).lines();
+    let mut input = BufReader::new(input).lines();
+    let mut window: Option<WindowEnd<S>> = None;
+    let mut hello: Option<Value> = None;
+    loop {
         tokio::select! {
-            r = tokio::io::copy(&mut stdin, &mut w) => r,
-            r = tokio::io::copy(&mut r, &mut stdout) => r,
+            line = input.next_line() => {
+                let Some(line) = line? else { return Ok(()) };
+                let msg: Value = serde_json::from_str(&line).unwrap_or_default();
+                match msg["method"].as_str() {
+                    Some("initialize") => hello = Some(msg),
+                    Some("notifications/cancelled") => if let Some(w) = &mut window {
+                        // Auf Zurückgezogenes erwartet niemand mehr eine Antwort
+                        w.open.retain(|o| *o != msg["params"]["requestId"]);
+                        let _ = send(&mut w.write, &line).await;
+                    },
+                    Some("tools/call") => {
+                        // Eine alte Verbindung kann unbemerkt tot sein, dann hilft der zweite Versuch
+                        let mut sent = false;
+                        for _ in 0..2 {
+                            if window.is_none() && let Ok(s) = connect().await {
+                                let (r, w) = tokio::io::split(s);
+                                window = greet(WindowEnd { lines: BufReader::new(r).lines(), write: w, open: vec![] }, hello.clone()).await.ok();
+                            }
+                            let Some(w) = &mut window else { break };
+                            if send(&mut w.write, &line).await.is_ok() {
+                                w.open.push(msg["id"].clone());
+                                sent = true;
+                                break;
+                            }
+                            lost(window.take(), &mut output).await?;
+                        }
+                        if sent {
+                            continue;
+                        }
+                    }
+                    _ => {}
+                }
+                send(&mut local_in, &line).await?;
+            }
+            line = local_out.next_line() => match line? {
+                Some(l) => send(&mut output, &l).await?,
+                None => return Ok(()),
+            },
+            line = async { window.as_mut().expect("eben geprüft").lines.next_line().await }, if window.is_some() => match line {
+                Ok(Some(l)) => {
+                    let id = serde_json::from_str::<Value>(&l).map(|m| m["id"].clone()).unwrap_or_default();
+                    if id != HELLO {
+                        if let Some(w) = &mut window {
+                            w.open.retain(|o| *o != id);
+                        }
+                        send(&mut output, &l).await?;
+                    }
+                }
+                _ => lost(window.take(), &mut output).await?,
+            }
         }
-    });
-    match r {
-        Ok(_) => 0,
+    }
+}
+
+/// Stellt sich dem Fenster so vor, wie es der Assistent hier getan hat.
+async fn greet<S: AsyncRead + AsyncWrite>(mut w: WindowEnd<S>, hello: Option<Value>) -> std::io::Result<WindowEnd<S>> {
+    if let Some(mut h) = hello {
+        h["id"] = HELLO.into();
+        send(&mut w.write, &h.to_string()).await?;
+        send(&mut w.write, r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#).await?;
+    }
+    Ok(w)
+}
+
+/// Das Fenster ist weg: Offene Anfragen bekommen noch eine Antwort, sonst wartet der Assistent vergeblich.
+async fn lost<S>(window: Option<WindowEnd<S>>, output: &mut (impl AsyncWrite + Unpin)) -> std::io::Result<()> {
+    for id in window.into_iter().flat_map(|w| w.open) {
+        let text = "RustRack wurde währenddessen geschlossen, oder der Zugriff wurde ausgeschaltet. Ob die Aktion noch ausgeführt wurde, ist offen.";
+        send(output, &serde_json::json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32000, "message": text}}).to_string()).await?;
+    }
+    Ok(())
+}
+
+/// `RustRack --mcp`: So startet ein Assistent RustRack. Ein- und Ausgabe sprechen MCP, die Arbeit macht das offene Fenster.
+pub fn relay() -> i32 {
+    match RUNTIME.block_on(mediate(tokio::io::stdin(), tokio::io::stdout(), channel::connect)) {
+        Ok(()) => 0,
         Err(e) => {
-            eprintln!("RustRack ist nicht offen, oder MCP ist dort unter Einstellungen ausgeschaltet. ({e})");
+            eprintln!("RustRack MCP: {e}");
             1
         }
     }
@@ -460,5 +583,83 @@ mod tests {
         let mcp = Mcp::new(unbounded().0);
         stop.cancel();
         assert_eq!(mcp.confirm(&stop, "Test".into()).await.unwrap_err(), "abgebrochen");
+    }
+
+    #[tokio::test]
+    async fn tools_are_there_without_a_window_and_work_once_it_opens() {
+        use tokio::io::{AsyncBufReadExt, DuplexStream};
+        use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+        use tokio::time::timeout;
+        // Fenster, die der Reihe nach aufgehen; keins da heißt: RustRack ist zu
+        let (open, windows) = unbounded_channel::<DuplexStream>();
+        let windows: std::rc::Rc<tokio::sync::Mutex<UnboundedReceiver<_>>> = std::rc::Rc::new(windows.into());
+        let connect = move || {
+            let w = windows.clone();
+            async move { w.lock().await.try_recv().map_err(std::io::Error::other) }
+        };
+        let (me, other) = tokio::io::duplex(1 << 16);
+        let (r, w) = tokio::io::split(other);
+        let talk = async move {
+            let (r, mut w) = tokio::io::split(me);
+            let mut r = BufReader::new(r).lines();
+            macro_rules! say { ($($l:tt)*) => { send(&mut w, &serde_json::json!($($l)*).to_string()).await.unwrap() } }
+            macro_rules! hear { () => { serde_json::from_str::<Value>(&timeout(Duration::from_secs(5), r.next_line()).await.unwrap().unwrap().unwrap()).unwrap() } }
+            say!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}});
+            assert_eq!(hear!()["result"]["serverInfo"]["name"], "RustRack");
+            say!({"jsonrpc":"2.0","method":"notifications/initialized"});
+            say!({"jsonrpc":"2.0","id":1,"method":"tools/list"});
+            let tools = hear!()["result"]["tools"].as_array().unwrap().clone();
+            assert_eq!(tools.len(), 11);
+            for t in &tools {
+                assert!(t["inputSchema"]["type"] == "object" && !t.to_string().contains("uint32"), "{t}");
+            }
+            let call = |id: u32| serde_json::json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":"server_auflisten","arguments":{}}});
+            send(&mut w, &call(2).to_string()).await.unwrap();
+            let a = hear!();
+            assert!(a["result"]["isError"] == true && a.to_string().contains("nicht erreichbar"), "{a}");
+            for round in 0..2 {
+                // Fenster geht auf und bekommt Begrüßung und Aufruf, sonst nichts
+                let (window, far) = tokio::io::duplex(1 << 16);
+                open.send(far).unwrap();
+                send(&mut w, &call(10 + round).to_string()).await.unwrap();
+                let (wr, mut ww) = tokio::io::split(window);
+                let mut wr = BufReader::new(wr).lines();
+                let mut got = vec![];
+                for _ in 0..3 {
+                    got.push(serde_json::from_str::<Value>(&timeout(Duration::from_secs(5), wr.next_line()).await.unwrap().unwrap().unwrap()).unwrap());
+                }
+                assert!(got[0]["id"] == HELLO && got[1]["method"] == "notifications/initialized" && got[2]["id"] == 10 + round, "{got:?}");
+                send(&mut ww, &serde_json::json!({"jsonrpc":"2.0","id":HELLO,"result":{}}).to_string()).await.unwrap();
+                send(&mut ww, &serde_json::json!({"jsonrpc":"2.0","id":10 + round,"result":{"ok":round}}).to_string()).await.unwrap();
+                assert_eq!(hear!()["result"]["ok"], round);
+                // Zurückgezogene Anfragen erfährt auch das Fenster, eine offene endet mit ihm
+                send(&mut w, &call(20 + round).to_string()).await.unwrap();
+                send(&mut w, &call(90 + round).to_string()).await.unwrap();
+                say!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":90 + round}});
+                wr.next_line().await.unwrap();
+                wr.next_line().await.unwrap();
+                assert!(wr.next_line().await.unwrap().unwrap().contains("cancelled"));
+                drop((wr, ww));
+                let a = hear!();
+                assert!(a["id"] == 20 + round && a["error"].is_object(), "{a}");
+            }
+            // Geht der Assistent, verliert das Fenster sofort die Verbindung und damit jede Rückfrage
+            let (window, far) = tokio::io::duplex(1 << 16);
+            open.send(far).unwrap();
+            send(&mut w, &call(30).to_string()).await.unwrap();
+            (window, r, w)
+        };
+        let (done, wait) = oneshot::channel();
+        let after = async move {
+            let (window, r, w) = talk.await;
+            let mut l = BufReader::new(window).lines();
+            for _ in 0..3 {
+                l.next_line().await.unwrap();
+            }
+            drop((r, w));
+            let _ = done.send(timeout(Duration::from_secs(5), l.next_line()).await.expect("sofort getrennt").unwrap());
+        };
+        let (m, ()) = tokio::join!(mediate(r, w, connect), after);
+        assert!(m.is_ok() && wait.await.unwrap().is_none());
     }
 }

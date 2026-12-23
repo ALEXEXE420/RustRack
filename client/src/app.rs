@@ -6,6 +6,7 @@ use crate::connect::{AgentState, Choice, Cmd, Connection, Target, Update};
 use crate::glass::{self, Glass};
 use crate::look;
 use crate::store::{self, Mode, Server, Store};
+use crate::assistants::{self, Assistant};
 use crate::mcp;
 use crate::menu;
 use crate::theme::Palette;
@@ -66,6 +67,10 @@ pub struct App {
     /// Läuft, solange MCP eingeschaltet ist
     mcp: Option<mcp::Serving>,
     questions: VecDeque<mcp::Question>,
+    /// KI-Programme auf diesem PC und die Namen der nicht gefundenen
+    assistants: (Vec<Assistant>, Vec<&'static str>),
+    /// Was zuletzt mit einem davon geschah: gut oder schlecht
+    assistant_note: Option<(bool, SharedString)>,
     update: UpdateState,
     store: Store,
     /// Die Datei war nicht lesbar: dann auch nicht überschreiben
@@ -155,6 +160,8 @@ impl App {
         let mut app = App {
             settings: false,
             mcp: None,
+            assistants: assistants::find(),
+            assistant_note: None,
             questions: VecDeque::new(),
             update: UpdateState::Idle(None),
             store_broken: message.is_some(),
@@ -661,24 +668,81 @@ impl App {
                     .on_click(cx.listener(|this, _, window, cx| {
                         glass::clear_lens(window);
                         (this.settings, this.form) = (true, None);
+                        (this.assistants, this.assistant_note) = (assistants::find(), None);
                         cx.notify();
                     }))
             })
     }
 
+    /// Eine Zeile je gefundenem KI-Programm: Erst mit dem Eintrag dort findet es RustRack.
+    fn assistants_view(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
+        use assistants::State;
+        let small = |t: SharedString| div().text_size(px(12.5)).text_color(p.text_secondary).child(t);
+        let rows = self.assistants.0.iter().enumerate().map(|(i, a)| {
+            let (dot, text) = match a.state {
+                State::On => (p.ok, t("Verbunden")),
+                State::Off => (p.text.opacity(0.25), t("Nicht verbunden")),
+                State::Stale => (p.warn, t("Zeigt auf ein anderes RustRack")),
+                State::Unreadable => (p.danger, t("Datei nicht lesbar, bitte von Hand eintragen")),
+            };
+            let act = |id: &'static str, label: &'static str, kind: Kind, on: bool, cx: &mut Context<Self>| {
+                button((id, i), None, label, kind, true, p).on_click(cx.listener(move |this, _, _, cx| this.set_assistant(i, on, cx)))
+            };
+            h_flex()
+                .gap(px(10.))
+                .child(div().size(px(8.)).flex_shrink_0().rounded_full().bg(dot))
+                .child(v_flex().flex_1().min_w_0().child(div().text_size(px(13.)).child(a.name)).child(small(text.into())))
+                .when(a.state == State::On, |d| d.child(act("ai-off", t("Trennen"), Kind::Plain, false, cx)))
+                .when(a.state == State::Off, |d| d.child(act("ai-on", t("Verbinden"), Kind::Primary, true, cx)))
+                .when(a.state == State::Stale, |d| d.child(act("ai-fix", t("Neu verbinden"), Kind::Primary, true, cx)))
+        });
+        let snippet = assistants::snippet();
+        let copy = snippet.clone();
+        v_flex()
+            .gap(px(12.))
+            .child(small(t("Verbinde hier die KI-Programme, die RustRack benutzen sollen, und starte sie danach neu:").into()))
+            .children(rows)
+            .children(self.assistant_note.clone().map(|(good, text)| {
+                let (icon, color) = if good { (L::Check, p.ok) } else { (L::TriangleAlert, p.danger) };
+                notice(icon, color, text, p)
+            }))
+            .when(!self.assistants.1.is_empty(), |d| d.child(small(tf!("Auf diesem PC nicht gefunden: {}", self.assistants.1.join(", ")).into())))
+            .child(small(t("Ein anderes KI-Programm? Dort in den MCP-Einstellungen das hier eintragen. Es muss auf diesem PC laufen: Webseiten wie ChatGPT oder Grok im Browser können RustRack nicht starten.").into()))
+            .child(
+                h_flex()
+                    .items_start()
+                    .gap(px(8.))
+                    .p(px(10.))
+                    .rounded(px(10.))
+                    .bg(p.hover)
+                    .child(div().flex_1().min_w_0().font_family("Consolas").text_size(px(12.)).child(SharedString::from(snippet)))
+                    .child(icon_button("copy", L::Copy, p).on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone())))),
+            )
+    }
+
+    fn set_assistant(&mut self, i: usize, on: bool, cx: &mut Context<Self>) {
+        let Some(a) = self.assistants.0.get(i) else { return };
+        let note = match a.set(on) {
+            Ok(()) if on => (true, tf!("RustRack ist in {} eingetragen. Starte {} jetzt neu.", a.name, a.name)),
+            Ok(()) => (true, tf!("RustRack ist aus {} entfernt.", a.name)),
+            Err(e) => (false, format!("{e:#}")),
+        };
+        self.assistant_note = Some((note.0, note.1.into()));
+        self.assistants = assistants::find();
+        cx.notify();
+    }
+
     fn settings_view(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
         let small = |t: SharedString| div().text_size(px(13.)).text_color(p.text_secondary).child(t);
-        let exe = std::env::current_exe().map(|e| e.display().to_string()).unwrap_or_default();
-        let command = format!("claude mcp add rustrack -- \"{exe}\" --mcp");
-        let copy = command.clone();
         let mcp = card(p)
             .child(title(t("KI-Assistenten (MCP)")))
             .child(small(
-                t("Ein Assistent wie Claude kann deine verbundenen Server ansehen und steuern, solange RustRack offen ist. Er hat nur die Rechte des angemeldeten Accounts und sieht keine Passwörter. Alles, was etwas verändert, musst du hier jedes Mal erlauben.")
+                t("Ein KI-Assistent, zum Beispiel Claude, ChatGPT, Grok oder Gemini, kann deine verbundenen Server ansehen und steuern, solange RustRack offen ist. Er hat nur die Rechte des angemeldeten Accounts und sieht keine Passwörter. Alles, was etwas verändert, musst du hier jedes Mal erlauben.")
                     .into(),
             ))
             .child(label_switch("mcp", self.store.mcp, t("Assistenten erlauben"), p).on_click(cx.listener(|this, _, window, cx| {
                 this.store.mcp = !this.store.mcp;
+                (this.assistants, this.assistant_note) = (assistants::find(), None);
                 this.save();
                 if this.store.mcp {
                     this.start_mcp(window, cx);
@@ -688,17 +752,7 @@ impl App {
                 }
                 cx.notify();
             })))
-            .when(self.store.mcp, |d| {
-                d.child(small(t("Einmal in der Kommandozeile ausführen, um RustRack in Claude Code einzutragen:").into())).child(
-                    h_flex()
-                        .gap(px(8.))
-                        .p(px(10.))
-                        .rounded(px(10.))
-                        .bg(p.hover)
-                        .child(div().flex_1().min_w_0().font_family("Consolas").text_size(px(12.)).child(SharedString::from(command)))
-                        .child(icon_button("copy", L::Copy, p).on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone())))),
-                )
-            });
+            .when(self.store.mcp, |d| d.child(self.assistants_view(p, cx)));
         let state: SharedString = match &self.update {
             _ if !update::configured() => t("Für Updates ist noch kein GitHub-Repo eingetragen.").into(),
             UpdateState::Idle(text) => text.as_ref().map(|s| tr(s).into()).unwrap_or_default(),

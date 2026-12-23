@@ -168,8 +168,12 @@ Ordner hoch, ab 8 MB geht es dort weiter. Wer nicht fortsetzen will, löscht die
 
 ## MCP
 
-Der Assistent startet `RustRack.exe --mcp`; die Einstellungen zeigen den fertigen Befehl dafür. Er arbeitet nur, solange das Fenster
-offen ist, hat die Rechte des angemeldeten Accounts und sieht kein Passwort. Jede Änderung fragt im Fenster nach. Lesen geht ohne
+Unter Einstellungen → KI-Assistenten den Zugriff erlauben und die gewünschten Programme verbinden, danach diese neu starten. RustRack
+trägt sich dabei in deren Einstellungen ein (Claude Code, Claude Desktop, ChatGPT-App und Codex, Grok Build, Gemini CLI, GitHub
+Copilot, Cursor, Windsurf, LM Studio) und legt eine Sicherung daneben. Für andere Programme zeigt die Seite den Eintrag zum Kopieren.
+Webseiten im Browser gehen nicht: Der Assistent muss auf dem PC laufen, denn er startet `RustRack.exe --mcp`.
+
+Er arbeitet nur, solange das Fenster offen ist, hat die Rechte des angemeldeten Accounts und sieht kein Passwort. Jede Änderung fragt im Fenster nach. Lesen geht ohne
 Rückfrage, auch Dateien, die der Account lesen darf.
 
 ## Updates veröffentlichen

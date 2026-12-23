@@ -105,6 +105,8 @@ fn replace(exe: &Path, data: &[u8]) -> Result<()> {
     #[cfg(unix)]
     std::fs::set_permissions(&new, std::fs::metadata(exe)?.permissions())?;
     let _ = std::fs::remove_file(&old);
+    // Ein KI-Assistent kann die vorige Fassung noch benutzen (`--mcp`), dann ist sie gesperrt
+    let old = if old.exists() { sibling(exe, &format!(".{}.alt", std::process::id())) } else { old };
     std::fs::rename(exe, &old).context("altes Programm beiseite legen")?;
     if let Err(e) = std::fs::rename(&new, exe) {
         std::fs::rename(&old, exe).context("altes Programm zurückholen")?;
@@ -117,7 +119,14 @@ fn replace(exe: &Path, data: &[u8]) -> Result<()> {
 /// Räumt nach einem Update die alte Fassung weg.
 pub fn clean_up() {
     if let Ok(exe) = std::env::current_exe() {
-        let _ = std::fs::remove_file(sibling(&exe, ".alt"));
+        let mine = exe.file_name().map(|n| format!("{}.", n.to_string_lossy())).unwrap_or_default();
+        for f in exe.parent().and_then(|d| std::fs::read_dir(d).ok()).into_iter().flatten().flatten() {
+            let name = f.file_name().to_string_lossy().into_owned();
+            // „RustRack.exe.alt“ oder „RustRack.exe.123.alt“
+            if name.strip_prefix(&mine).and_then(|r| r.strip_suffix("alt")).is_some_and(|r| r.bytes().all(|b| b.is_ascii_digit() || b == b'.')) {
+                let _ = std::fs::remove_file(f.path());
+            }
+        }
     }
 }
 

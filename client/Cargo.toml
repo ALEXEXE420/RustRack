@@ -10,7 +10,9 @@ rustrack-shared.workspace = true
 gpui-kit.workspace = true
 anyhow.workspace = true
 serde.workspace = true
-serde_json.workspace = true
+# Fremde Einstellungsdateien behalten so ihre Reihenfolge und Zahlen
+serde_json = { workspace = true, features = ["preserve_order", "float_roundtrip"] }
+toml_edit = "0.25"
 raw-window-handle.workspace = true
 russh = { version = "0.66.2", default-features = false, features = ["ring", "rsa", "flate2"] }
 russh-sftp = "4.0.0"
