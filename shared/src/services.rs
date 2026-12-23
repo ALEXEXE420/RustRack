@@ -102,6 +102,16 @@ impl Action {
             Action::Disable => "disable",
         }
     }
+    /// Fürs Protokoll
+    pub fn label(self) -> &'static str {
+        match self {
+            Action::Start => "starten",
+            Action::Stop => "stoppen",
+            Action::Restart => "neu starten",
+            Action::Enable => "in den Autostart aufnehmen",
+            Action::Disable => "aus dem Autostart nehmen",
+        }
+    }
     pub fn autostart(self) -> bool {
         matches!(self, Action::Enable | Action::Disable)
     }

@@ -1,12 +1,12 @@
-//! Reiter „Accounts“ (nur für Admins): Accounts anlegen, Rollen und Rechte vergeben, sperren, und das Protokoll aller Aktionen.
+//! Reiter „Accounts“ (nur für Admins): Accounts anlegen, Rollen und Rechte vergeben, sperren. root sieht hier auch das Protokoll aller Aktionen.
 
-use crate::lang::{t, tr};
+use crate::lang::{english, t, tr};
 use crate::format;
 use crate::link::Link;
 use crate::theme::Palette;
 use crate::widgets::{Kind, ask, button, field, icon_button, label_switch, notice, pill, title};
 use gpui_kit::assets::IconName as L;
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -40,6 +40,10 @@ pub struct Accounts {
     list: AccountList,
     page: Page,
     error: Option<SharedString>,
+    /// Filter im Protokoll
+    search: Entity<InputState>,
+    english: bool,
+    _sub: Subscription,
 }
 
 /// „*.sh, *.py“ = Endungen, „start.sh, backup.sh“ = Dateien, leer = alle ausführbaren
@@ -66,7 +70,13 @@ fn rule_text(r: &SudoRule) -> String {
 
 impl Accounts {
     pub fn new(link: Link, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let mut this = Accounts { link, list: AccountList::default(), page: Page::List, error: None };
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder(t("User, Datei oder Dienst")));
+        let _sub = cx.subscribe(&search, |_, _, ev: &InputEvent, cx| {
+            if let InputEvent::Change = ev {
+                cx.notify();
+            }
+        });
+        let mut this = Accounts { link, list: AccountList::default(), page: Page::List, error: None, search, english: english(), _sub };
         this.refresh(window, cx);
         this
     }
@@ -74,6 +84,14 @@ impl Accounts {
     fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         ask(&self.link, Op::Accounts, window, cx, |this: &mut Self, r, _, _| match r {
             Ok(Reply::Accounts(l)) => this.list = l,
+            Err(e) => this.error = Some(e.into()),
+            _ => {}
+        });
+    }
+
+    fn load_audit(&self, window: &mut Window, cx: &mut Context<Self>) {
+        ask(&self.link, Op::Audit, window, cx, |this: &mut Self, r, _, _| match r {
+            Ok(Reply::Audit(a)) => this.page = Page::Audit(a),
             Err(e) => this.error = Some(e.into()),
             _ => {}
         });
@@ -215,13 +233,12 @@ impl Accounts {
                     .pb(px(6.))
                     .gap(px(8.))
                     .child(div().flex_1().text_size(px(12.5)).text_color(p.text_secondary).child(t("Jeder Account ist ein Linux-User auf diesem Server.")))
-                    .child(button("audit", Some(L::ScrollText), t("Protokoll"), Kind::Plain, true, p).on_click(cx.listener(|this, _, window, cx| {
-                        ask(&this.link, Op::Audit, window, cx, |this: &mut Self, r, _, _| match r {
-                            Ok(Reply::Audit(a)) => this.page = Page::Audit(a),
-                            Err(e) => this.error = Some(e.into()),
-                            _ => {}
-                        });
-                    })))
+                    .when(self.is_root(), |d| {
+                        d.child(
+                            button("audit", Some(L::ScrollText), t("Protokoll"), Kind::Plain, true, p)
+                                .on_click(cx.listener(|this, _, window, cx| this.load_audit(window, cx))),
+                        )
+                    })
                     .child(
                         button("new", Some(L::UserPlus), t("Neuer Account"), Kind::Primary, true, p)
                             .on_click(cx.listener(|this, _, window, cx| this.open(None, window, cx))),
@@ -427,8 +444,24 @@ impl Accounts {
     }
 
     fn audit_view(&self, all: &[AuditEntry], p: &Palette, cx: &mut Context<Self>) -> Div {
-        v_flex().gap(px(10.)).child(h_flex().child(div().flex_1().child(title(t("Protokoll")))).child(self.back(t("Zurück"), p, cx))).child(
-            v_flex().children(all.iter().map(|e| {
+        let needle = self.search.read(cx).value().trim().to_lowercase();
+        let rows: Vec<_> = all
+            .iter()
+            .map(|e| (e, tr(&e.action)))
+            .filter(|(e, text)| needle.is_empty() || e.user.to_lowercase().contains(&needle) || text.to_lowercase().contains(&needle))
+            .collect();
+        let head = h_flex()
+            .gap(px(8.))
+            .child(div().flex_1().child(title(t("Protokoll"))))
+            .child(div().w(px(240.)).child(Input::new(&self.search).prefix(Icon::new(L::Search).size(px(14.))).cleanable(true)))
+            .child(
+                button("audit-reload", Some(L::RefreshCw), t("Aktualisieren"), Kind::Plain, true, p)
+                    .on_click(cx.listener(|this, _, window, cx| this.load_audit(window, cx))),
+            )
+            .child(self.back(t("Zurück"), p, cx));
+        let note = t("Die letzten 250 Aktionen, nur für root sichtbar. Was jemand direkt über SSH oder mit einem anderen SFTP-Programm macht, steht hier nicht.");
+        v_flex().gap(px(10.)).child(head).child(div().text_size(px(12.5)).text_color(p.text_secondary).child(note)).child(
+            v_flex().children(rows.is_empty().then(|| div().py(px(12.)).text_size(px(12.5)).text_color(p.text_tertiary).child(t("Keine Einträge.")))).children(rows.into_iter().map(|(e, text)| {
                 h_flex()
                     .items_start()
                     .gap(px(12.))
@@ -442,7 +475,7 @@ impl Accounts {
                         v_flex()
                             .flex_1()
                             .min_w_0()
-                            .child(SharedString::from(tr(&e.action)))
+                            .child(SharedString::from(text))
                             .children(e.error.clone().map(|e| div().text_color(p.danger).child(SharedString::from(tr(&e))))),
                     )
             })),
@@ -451,7 +484,11 @@ impl Accounts {
 }
 
 impl Render for Accounts {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.english != english() {
+            self.english = english();
+            self.search.update(cx, |s, cx| s.set_placeholder(t("User, Datei oder Dienst"), window, cx));
+        }
         let p = Palette::current(cx);
         let page = match &self.page {
             Page::List => self.list_view(&p, cx),

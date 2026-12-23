@@ -96,7 +96,10 @@ Jeder Account ist ein Linux-User. Das Passwort steht deshalb nur als Hash in `/e
   vergeben, keine Dienste als root oder als User mit sudo anlegen und andere Admins oder User mit sudo nicht übernehmen. Darf root
   sich nicht über SSH anmelden, geht es auf dem Server: `sudo rustrack-agent make-admin <Name>`.
 - Das gilt innerhalb von RustRack. Wer auf dem Server selbst sudo hat, ist dort für Linux root.
-- Das Protokoll aller Aktionen liegt in `/var/lib/rustrack/audit.log` und unter Accounts → Protokoll.
+- **Protokoll, nur für root:** Unter Accounts → Protokoll stehen die letzten 250 Aktionen: wer Dateien hoch- oder heruntergeladen,
+  verschoben, umbenannt, kopiert, gelöscht, geöffnet oder bearbeitet hat, wer Dienste gestartet oder gestoppt, Prozesse beendet oder
+  Accounts geändert hat. Die Datei dazu: `/var/lib/rustrack/audit.log`. Dateiaktionen meldet das Programm dem Agent. Was jemand direkt
+  über SSH oder mit einem anderen SFTP-Programm macht, steht deshalb nicht darin.
 
 ## Konsolen
 

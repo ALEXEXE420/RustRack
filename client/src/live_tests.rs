@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 use futures::StreamExt;
 use futures::channel::mpsc::UnboundedReceiver;
+use rustrack_shared::protocol::FileAction;
 use rustrack_shared::rights::{Account, Rights, Role, Scope, Screen};
 use rustrack_shared::services::Action;
 use rustrack_shared::{Op, Reply, SignalKind};
@@ -118,6 +119,14 @@ async fn from_unknown_host_to_agent() {
     assert_eq!((info.user.as_str(), info.uid, info.hostname.as_str(), info.role), ("alex", 1000, "testserver", Role::Admin));
     find(&mut rx, "sshd", "root").await;
     files(&admin).await;
+    let gone = ["/tmp/gibt-es-nicht".to_string()];
+    assert!(admin.logged(FileAction::Delete, &gone, None, async { sftp::delete(&*admin.sftp().await?, &gone[0]).await }).await.is_err());
+
+    // Im Protokoll steht beides, sehen darf es aber nur root, nicht einmal der Admin
+    assert!(admin.ask(Op::Audit).await.unwrap_err().contains("nur root"));
+    let log = admin.run("echo test1234 | sudo -S -p '' cat /var/lib/rustrack/audit.log", 100_000).await.unwrap();
+    let has = |action: &str, ok: bool| log.lines().any(|l| l.contains(r#""user":"alex""#) && l.contains(action) && l.contains(r#""error":null"#) == ok);
+    assert!(has("Herunterladen: /home/alex/hin", true) && has("Löschen: /tmp/gibt-es-nicht", false), "{log}");
 
     // Ohne Account kommt niemand hinein
     let (_c, mut rx) = open("gast", "gast1234", Mode::Ask, Some(&fp));
@@ -213,7 +222,8 @@ async fn files(l: &Link) {
     let remote = sftp::join(&home, "hin");
     std::fs::create_dir(dir.join("her")).unwrap();
     let start = std::time::Instant::now();
-    sftp::download(&s, &[(remote.clone(), e)], &dir.join("her"), &Default::default()).await.unwrap();
+    let paths = [remote.clone()];
+    l.logged(FileAction::Download, &paths, None, sftp::download(&s, &[(remote.clone(), e)], &dir.join("her"), &Default::default())).await.unwrap();
     println!("heruntergeladen mit {:.0} MB/s", 20. / start.elapsed().as_secs_f64());
     assert!(std::fs::read(dir.join("her/hin/groß.bin")).unwrap() == big);
     assert!(dir.join("her/hin/unter/leer").is_file());

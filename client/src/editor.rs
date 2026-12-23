@@ -4,6 +4,7 @@ use crate::lang::{t, tr};
 use crate::tf;
 use crate::link::Link;
 use crate::remote::{self, Text};
+use rustrack_shared::protocol::FileAction;
 use crate::theme::Palette;
 use crate::widgets::{Kind, button, notice};
 use gpui_kit::assets::IconName as L;
@@ -107,7 +108,7 @@ impl TextEditor {
             if !force && remote::changed(&l, &path, stamp).await? {
                 return Ok(None);
             }
-            remote::save_text(&l, &path, &text, crlf).await.map(Some)
+            l.logged(FileAction::Edit, std::slice::from_ref(&path), None, remote::save_text(&l, &path, &text, crlf)).await.map(Some)
         });
         cx.spawn_in(window, async move |this, cx| {
             let r = rx.await;

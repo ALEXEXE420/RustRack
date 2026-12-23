@@ -8,6 +8,7 @@ use crate::link::Link;
 use crate::menu::{self, Item};
 use crate::remote::{self, Disk};
 use crate::sftp::{self, Entry, Progress, join, parent};
+use rustrack_shared::protocol::FileAction;
 use crate::theme::Palette;
 use crate::widgets::{Kind, button, icon_button, notice};
 use gpui_kit::assets::IconName as L;
@@ -272,7 +273,10 @@ impl Files {
         let to = self.path.clone();
         if sure {
             let p = self.begin(true, cx);
-            self.job(None, None, |l| async move { sftp::upload(&l.transfer().await?, &files, &to, &p).await }, window, cx);
+            self.job(None, None, |l| async move {
+                let paths: Vec<String> = files.iter().filter_map(|f| Some(join(&to, f.file_name()?.to_str()?))).collect();
+                l.logged(FileAction::Upload, &paths, None, async { sftp::upload(&l.transfer().await?, &files, &to, &p).await }).await
+            }, window, cx);
             return;
         }
         // Auf dem Server nachsehen, nicht in der Anzeige: Die kann veraltet sein oder Verstecktes auslassen
@@ -353,7 +357,10 @@ impl Files {
 
     fn download(&mut self, files: Vec<(String, Entry)>, to: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let p = self.begin(false, cx);
-        self.job(None, None, |l| async move { sftp::download(&l.transfer().await?, &files, &to, &p).await }, window, cx);
+        self.job(None, None, |l| async move {
+            let paths: Vec<String> = files.iter().map(|f| f.0.clone()).collect();
+            l.logged(FileAction::Download, &paths, None, async { sftp::download(&l.transfer().await?, &files, &to, &p).await }).await
+        }, window, cx);
     }
 
     fn ask_name(&mut self, rename: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
@@ -379,7 +386,10 @@ impl Files {
         let Some(prompt) = self.prompt.take() else { return };
         match prompt {
             Prompt::NewFolder(ref e) => match valid_name(e, cx) {
-                Some(n) => self.job(None, Some(prompt), |l| async move { Ok(l.sftp().await?.create_dir(join(&dir, &n)).await?) }, window, cx),
+                Some(n) => self.job(None, Some(prompt), |l| async move {
+                    let path = [join(&dir, &n)];
+                    l.logged(FileAction::NewFolder, &path, None, async { Ok(l.sftp().await?.create_dir(path[0].as_str()).await?) }).await
+                }, window, cx),
                 None => (self.error, self.prompt) = (Some(t("Dieser Name geht nicht.").into()), Some(prompt)),
             },
             Prompt::Rename(ref old, ref e) => match valid_name(e, cx) {
@@ -387,7 +397,10 @@ impl Files {
                 Some(n) => {
                     let old = old.clone();
                     // Der Server lehnt ab, wenn es das Ziel schon gibt
-                    self.job(None, Some(prompt), |l| async move { Ok(l.sftp().await?.rename(join(&dir, &old), join(&dir, &n)).await?) }, window, cx)
+                    self.job(None, Some(prompt), |l| async move {
+                        let (from, to) = ([join(&dir, &old)], join(&dir, &n));
+                        l.logged(FileAction::Rename, &from, Some(&to), async { Ok(l.sftp().await?.rename(from[0].as_str(), to.as_str()).await?) }).await
+                    }, window, cx)
                 }
                 None => (self.error, self.prompt) = (Some(t("Dieser Name geht nicht.").into()), Some(prompt)),
             },
@@ -397,11 +410,15 @@ impl Files {
                     busy,
                     None,
                     |l| async move {
-                        let s = l.sftp().await?;
-                        for n in names {
-                            sftp::delete(&s, &join(&dir, &n)).await?;
-                        }
-                        Ok(())
+                        let paths: Vec<String> = names.iter().map(|n| join(&dir, n)).collect();
+                        l.logged(FileAction::Delete, &paths, None, async {
+                            let s = l.sftp().await?;
+                            for p in &paths {
+                                sftp::delete(&s, p).await?;
+                            }
+                            Ok(())
+                        })
+                        .await
                     },
                     window,
                     cx,
@@ -430,12 +447,12 @@ impl Files {
         let n = clip.paths.len();
         let what = if n == 1 { t("1 Eintrag").into() } else { tf!("{} Einträge", n) };
         if clip.cut {
-            self.job(Some(tf!("{} wird verschoben …", what)), None, |l| async move { remote::move_to(&l, &clip.paths, &to).await }, window, cx);
+            self.job(Some(tf!("{} wird verschoben …", what)), None, |l| async move { l.logged(FileAction::Move, &clip.paths, Some(&to), remote::move_to(&l, &clip.paths, &to)).await }, window, cx);
         } else {
             // Kopiertes lässt sich mehrmals einfügen
             let paths = clip.paths.clone();
             self.clip = Some(clip);
-            self.job(Some(tf!("{} wird kopiert …", what)), None, |l| async move { remote::copy(&l, &paths, &to).await }, window, cx);
+            self.job(Some(tf!("{} wird kopiert …", what)), None, |l| async move { l.logged(FileAction::Copy, &paths, Some(&to), remote::copy(&l, &paths, &to)).await }, window, cx);
         }
     }
 
@@ -446,7 +463,7 @@ impl Files {
         }
         let n = paths.len();
         let busy = if n == 1 { t("Wird verschoben …").into() } else { tf!("{} Einträge werden verschoben …", n) };
-        self.job(Some(busy), None, |l| async move { remote::move_to(&l, &paths, &to).await }, window, cx);
+        self.job(Some(busy), None, |l| async move { l.logged(FileAction::Move, &paths, Some(&to), remote::move_to(&l, &paths, &to)).await }, window, cx);
     }
 
     fn ask_move(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -490,7 +507,7 @@ impl Files {
             if !s.metadata(real.as_str()).await.map_err(|_| missing())?.file_type().is_dir() {
                 anyhow::bail!("„{real}“ ist kein Ordner.");
             }
-            remote::move_to(&l, &paths, &real).await
+            l.logged(FileAction::Move, &paths, Some(&real), remote::move_to(&l, &paths, &real)).await
         });
         cx.spawn_in(window, async move |this, cx| {
             let r = rx.await;
@@ -517,7 +534,7 @@ impl Files {
     fn edit(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
         let path = join(&self.path, &name);
         self.busy = Some(tf!("„{}“ wird geöffnet …", name).into());
-        let rx = self.link.spawn(|l| async move { remote::load_text(&l, &path).await });
+        let rx = self.link.spawn(|l| async move { l.logged(FileAction::Open, std::slice::from_ref(&path), None, remote::load_text(&l, &path)).await });
         cx.spawn_in(window, async move |this, cx| {
             let r = rx.await;
             let _ = this.update(cx, |this, cx| {
@@ -540,7 +557,7 @@ impl Files {
 
     fn extract(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
         let path = join(&self.path, &name);
-        self.job(Some(tf!("„{}“ wird entpackt …", name)), None, |l| async move { remote::extract(&l, &path).await.map(|_| ()) }, window, cx);
+        self.job(Some(tf!("„{}“ wird entpackt …", name)), None, |l| async move { l.logged(FileAction::Extract, std::slice::from_ref(&path), None, remote::extract(&l, &path)).await.map(|_| ()) }, window, cx);
     }
 
     fn activate(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {

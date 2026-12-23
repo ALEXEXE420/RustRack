@@ -3,7 +3,7 @@
 use crate::connect::{Ssh, Target, as_root, exec, install, quote};
 use anyhow::{Context, Result, bail};
 use russh::ChannelMsg;
-use rustrack_shared::protocol::encode;
+use rustrack_shared::protocol::{FileAction, FileReport, encode};
 use rustrack_shared::rights::{Rights, Scope, Screen};
 use rustrack_shared::services::{self, valid_unit};
 use rustrack_shared::{AgentInfo, BRIDGE_COMMAND, Op, PROTOCOL_VERSION, Reply, Request, Response, SignalKind, Snapshot};
@@ -114,6 +114,28 @@ impl Link {
             self.0.waiting.lock().unwrap().remove(&id);
         }
         rx.await.unwrap_or_else(|_| Err(GONE.into()))
+    }
+
+    /// Führt eine Dateiaktion aus und meldet sie dem Agent fürs Protokoll. Übertragungen meldet er schon am Anfang: Sie können lange
+    /// dauern, und wer das Programm mittendrin schließt, soll trotzdem darin stehen.
+    pub async fn logged<T>(&self, action: FileAction, paths: &[String], to: Option<&str>, f: impl Future<Output = Result<T>>) -> Result<T> {
+        let early = matches!(action, FileAction::Upload | FileAction::Download);
+        if early {
+            self.report(action, paths, to, None);
+        }
+        let r = f.await;
+        if !early || r.is_err() {
+            self.report(action, paths, to, r.as_ref().err().map(|e| format!("{e:#}")).as_deref());
+        }
+        r
+    }
+
+    fn report(&self, action: FileAction, paths: &[String], to: Option<&str>, error: Option<&str>) {
+        // Ältere Agents kennen die Meldung nicht
+        if self.agent().is_some_and(|a| !crate::update::newer("0.6.0", &a.version)) {
+            let id = self.0.next.fetch_add(1, Ordering::Relaxed);
+            let _ = self.0.tx.send(encode(&Request { id, op: Op::Report(FileReport::new(action, paths, to, error)) }));
+        }
     }
 
     /// Alternativweg: dieselben Aktionen über SSH-Befehle.

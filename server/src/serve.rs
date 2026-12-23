@@ -227,12 +227,22 @@ fn handle(who: &Who, op: Op) -> Result<Reply, String> {
         Op::SudoFiles => return Ok(Reply::Files(sudo::list(&who.rights))),
         Op::ScreenStatus => return Ok(Reply::Screen(screen::status())),
         Op::Accounts => return admin().and_then(|()| accounts::list()).map(Reply::Accounts),
-        Op::Audit => return admin().map(|()| Reply::Audit(audit::recent())),
+        Op::Audit if who.is_root() => return Ok(Reply::Audit(audit::recent())),
+        Op::Audit => return Err("Das Protokoll sieht nur root.".into()),
+        Op::Report(r) => {
+            if !who.rights.files {
+                return Err("Dieser Account hat kein Recht auf Dateien.".into());
+            }
+            audit::log(&who.name, &r.text(), r.error.as_deref());
+            return Ok(Reply::Done);
+        }
         Op::Signal { pid, start, signal } => {
             let how = if signal == SignalKind::Kill { " (sofort)" } else { "" };
-            (format!("Prozess {pid} beenden{how}"), done(tasks::signal(&who.rights, pid, start, signal)))
+            // Der Name muss vor dem Beenden gelesen werden
+            let name = std::fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default();
+            (format!("Prozess {} ({pid}) beenden{how}", name.trim()), done(tasks::signal(&who.rights, pid, start, signal)))
         }
-        Op::ServiceAction { unit, action } => (format!("Dienst {unit}: {}", action.verb()), done(services::act(who, &unit, action))),
+        Op::ServiceAction { unit, action } => (format!("Dienst {unit} {}", action.label()), done(services::act(who, &unit, action))),
         Op::SaveService { spec } => {
             let text = format!("Dienst {} speichern (User {}): {}", spec.name, spec.user, spec.command);
             (text, done(services::save(who, &spec)))

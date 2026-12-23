@@ -27,9 +27,9 @@ pub fn logs(who: &Who, unit: &str) -> Result<String, String> {
     if who.role != Role::Viewer && !who.rights.services.allows(unit) {
         return Err("Keine Berechtigung für das Protokoll dieses Dienstes.".into());
     }
-    // Im Journal des Agents stehen alle Aktionen aller Accounts
-    if unit == SERVICE_NAME && !who.rights.accounts {
-        return Err("Das Protokoll des RustRack Agents sehen nur Admins.".into());
+    // Bis Agent 0.5 standen dort alle Aktionen aller Accounts
+    if unit == SERVICE_NAME && !who.is_root() {
+        return Err("Das Protokoll des RustRack Agents sieht nur root.".into());
     }
     sys::run("journalctl", &["-u", unit, "-n", "300", "-r", "--no-pager", "-o", "short-iso"])
 }

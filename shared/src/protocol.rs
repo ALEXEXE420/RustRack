@@ -38,7 +38,10 @@ pub enum Op {
     SaveAccount { account: Account, password: Option<String> },
     /// `with_user`: auch den Linux-User samt Home-Ordner löschen
     DeleteAccount { name: String, with_user: bool },
+    /// Die letzten Aktionen aller Accounts, nur für root
     Audit,
+    /// Dateien laufen über SFTP am Agent vorbei: Der Client meldet, was er damit gemacht hat (ab Agent 0.6.0).
+    Report(FileReport),
     SudoFiles,
     SudoRun { path: String },
     ScreenStatus,
@@ -49,6 +52,85 @@ pub enum Op {
     ScreenOpen,
     /// Danach gehört die Verbindung der Konsole dieses Dienstes: hin kommen Pakete (`console_frame`), zurück die rohe Ausgabe
     ConsoleOpen { unit: String },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FileAction {
+    Upload,
+    Download,
+    Open,
+    Edit,
+    Move,
+    Rename,
+    Copy,
+    Delete,
+    NewFolder,
+    Extract,
+}
+
+impl FileAction {
+    pub fn label(self) -> &'static str {
+        match self {
+            FileAction::Upload => "Hochladen",
+            FileAction::Download => "Herunterladen",
+            FileAction::Open => "Öffnen",
+            FileAction::Edit => "Bearbeiten",
+            FileAction::Move => "Verschieben",
+            FileAction::Rename => "Umbenennen",
+            FileAction::Copy => "Kopieren",
+            FileAction::Delete => "Löschen",
+            FileAction::NewFolder => "Neuer Ordner",
+            FileAction::Extract => "Entpacken",
+        }
+    }
+}
+
+/// So viele Pfade nennt ein Eintrag im Protokoll, der Rest wird gezählt.
+const REPORT_PATHS: usize = 5;
+const REPORT_CHARS: usize = 300;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FileReport {
+    pub action: FileAction,
+    pub paths: Vec<String>,
+    /// Pfade, die hier nicht mehr stehen
+    pub more: usize,
+    pub to: Option<String>,
+    pub error: Option<String>,
+}
+
+/// Eine Zeile ohne Steuerzeichen; von zu langen Pfaden bleibt das Ende, dort steht der Dateiname.
+fn tidy(s: &str) -> String {
+    let c: Vec<char> = s.chars().map(|c| if c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}') { '\u{fffd}' } else { c }).collect();
+    if c.len() <= REPORT_CHARS { c.into_iter().collect() } else { std::iter::once('…').chain(c[c.len() - REPORT_CHARS + 1..].iter().copied()).collect() }
+}
+
+impl FileReport {
+    /// Gekürzt, damit auch tausend markierte Dateien in eine Anfrage passen
+    pub fn new(action: FileAction, paths: &[String], to: Option<&str>, error: Option<&str>) -> FileReport {
+        FileReport {
+            action,
+            paths: paths.iter().take(REPORT_PATHS).map(|p| tidy(p)).collect(),
+            more: paths.len().saturating_sub(REPORT_PATHS),
+            to: to.map(tidy),
+            error: error.map(tidy),
+        }
+    }
+
+    /// Text fürs Protokoll. Der Agent traut der Meldung nicht und kürzt und säubert selbst noch einmal.
+    pub fn text(&self) -> String {
+        let r = FileReport::new(self.action, &self.paths, self.to.as_deref(), None);
+        let more = self.more.saturating_add(r.more);
+        let mut s = format!("{}: {}", r.action.label(), r.paths.join(", "));
+        if more > 0 {
+            s += &format!(" (+{more})");
+        }
+        if let Some(to) = r.to {
+            s += &format!(" → {to}");
+        }
+        s
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -147,6 +229,19 @@ pub fn encode<T: Serialize>(v: &T) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_reports_stay_short_and_on_one_line() {
+        let r = FileReport::new(FileAction::Move, &["/a/x".into(), "/a/y".into()], Some("/b"), None);
+        assert_eq!(r.text(), "Verschieben: /a/x, /a/y → /b");
+        let many: Vec<String> = (0..1000).map(|i| format!("/{}/{i}.txt", "ä".repeat(4000))).collect();
+        let r = FileReport::new(FileAction::Delete, &many, None, Some("nein"));
+        assert!(r.text().ends_with("/4.txt (+995)"), "{}", r.text());
+        assert!(encode(&Request { id: 1, op: Op::Report(r) }).len() < MAX_REQUEST_LINE);
+        // Eine von Hand gebaute Meldung kann keine zweite Zeile vortäuschen und nichts verdrängen
+        let fake = FileReport { action: FileAction::Open, paths: many.iter().map(|p| format!("a\nroot {p}")).collect(), more: usize::MAX, to: None, error: None };
+        assert!(!fake.text().contains('\n') && fake.text().chars().count() < 2000);
+    }
 
     #[test]
     fn messages_are_one_line_and_survive_the_trip() {

@@ -116,7 +116,8 @@ for name, op in [("Prozess beenden", sig(p_gast)), ("Dienst stoppen", {"service_
     r = g.ask(op); check(f"Betrachter darf nicht: {name}", r[0] is None and r[1], r)
 r = g.ask({"logs": {"unit": "ssh.service"}}); check("Betrachter liest Protokolle von Diensten", r[0] and "sshd" in r[0]["text"], r)
 r = g.ask({"logs": {"unit": "rustrack-agent.service"}}); check("aber nicht das des Agents mit allen Aktionen", r[0] is None, r)
-r = admin.ask({"logs": {"unit": "rustrack-agent.service"}}); check("der Admin schon", r[0] and "AUDIT" in r[0]["text"], r)
+r = admin.ask({"logs": {"unit": "rustrack-agent.service"}}); check("auch nicht der Admin", r[0] is None and "root" in r[1], r)
+r = root.ask({"logs": {"unit": "rustrack-agent.service"}}); check("root schon, aber ohne die Aktionen", r[0] and "bereit auf" in r[0]["text"] and "AUDIT" not in r[0]["text"], r)
 check("der Prozess lebt noch", alive(p_gast[0]))
 check("Betrachter bekommt die eingeschränkte Shell", sh("getent passwd gast | cut -d: -f7") == "/usr/local/bin/rustrack-agent")
 r = ex("su", "gast", "-c", "id"); check("diese Shell führt nichts aus", r.returncode != 0 and b"uid" not in r.stdout, r)
@@ -262,7 +263,14 @@ r = admin.ask(account("gast", "viewer")); check("übrige Accounts verwaltet der 
 # --- Datenstand, Protokoll, Störungen
 admin.ask({"watch": {"interval_ms": 500}})
 s = admin.next()["snapshot"]; check("Datenstand kommt laufend", s["mem_total"] > 0 and admin.next()["snapshot"]["procs"], str(s)[:300])
-r = admin.ask("audit")[0]["audit"]; users = {(e["user"], e["error"] is None) for e in r}
+r = admin.ask("audit"); check("Protokoll ist auch für Admins zu", r[0] is None and "root" in r[1], r)
+meldung = lambda **k: {"report": {"action": "move", "paths": ["/srv/a", "/srv/b\nroot"], "more": 0, "to": "/srv/ziel", "error": None, **k}}
+r = Agent("gast").ask(meldung()); check("ohne Recht auf Dateien keine Dateimeldung", r[0] is None, r)
+r = admin.ask(meldung()); check("Dateiaktion melden", r == ("done", None), r)
+r = admin.ask(meldung(action="download", to=None, error="abgebrochen")); check("gescheiterte Dateiaktion melden", r == ("done", None), r)
+r = root.ask("audit")[0]["audit"]; check("root sieht, wer was mit Dateien gemacht hat", (r[0]["user"], r[0]["action"], r[0]["error"]) == ("alex", "Herunterladen: /srv/a, /srv/b\ufffdroot", "abgebrochen") and r[1]["action"] == "Verschieben: /srv/a, /srv/b\ufffdroot → /srv/ziel", r[:2])
+check("höchstens 250 Einträge", len(r) <= 250, len(r))
+users = {(e["user"], e["error"] is None) for e in r}
 check("Protokoll nennt User, Erfolg und Ablehnung", {("gast", True), ("gast", False), ("alex", True)} <= users and not any("langgenug1" in json.dumps(e) for e in r), users)
 check("Protokoll und Accounts sind nur für root lesbar", sh("cat /var/lib/rustrack/accounts.json 2>&1", "gast").endswith("denied"))
 x = Agent("gast", hello=False); r = x.ask("services"); check("ohne Begrüßung keine Auskunft", r[0] is None, r)

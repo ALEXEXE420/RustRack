@@ -8,6 +8,7 @@ use crate::format;
 use crate::lang::t;
 use crate::link::{Link, RUNTIME};
 use crate::sftp;
+use rustrack_shared::protocol::FileAction;
 use crate::tf;
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use rmcp::handler::server::wrapper::Parameters;
@@ -225,7 +226,7 @@ impl Mcp {
     async fn datei_lesen(&self, Parameters(a): Parameters<PathArg>) -> Out {
         let l = link(&a.server)?;
         let r = async { sftp::read_text(&*l.sftp().await?, &a.pfad, MAX_TEXT as u64).await };
-        r.await.map_err(|e| format!("{e:#}"))
+        l.logged(FileAction::Open, std::slice::from_ref(&a.pfad), None, r).await.map_err(|e| format!("{e:#}"))
     }
 
     #[tool(description = "Schreibt eine Textdatei auf den Server und ersetzt ihren bisherigen Inhalt. Der Nutzer muss das bestätigen.", annotations(destructive_hint = true))]
@@ -240,7 +241,7 @@ impl Mcp {
             f.shutdown().await?;
             anyhow::Ok("Gespeichert.".to_string())
         };
-        r.await.map_err(|e| format!("{e:#}"))
+        l.logged(FileAction::Edit, std::slice::from_ref(&a.pfad), None, r).await.map_err(|e| format!("{e:#}"))
     }
 
     #[tool(description = "Löscht eine Datei oder einen Ordner mit allem darin. Der Nutzer muss das bestätigen.", annotations(destructive_hint = true))]
@@ -248,7 +249,7 @@ impl Mcp {
         let l = link(&a.server)?;
         self.confirm(&stop, tf!("{}: „{}“ endgültig löschen, bei einem Ordner samt Inhalt", a.server, visible(&a.pfad, 300))).await?;
         let r = async { sftp::delete(&*l.sftp().await?, &a.pfad).await };
-        r.await.map(|()| "Gelöscht.".into()).map_err(|e| format!("{e:#}"))
+        l.logged(FileAction::Delete, std::slice::from_ref(&a.pfad), None, r).await.map(|()| "Gelöscht.".into()).map_err(|e| format!("{e:#}"))
     }
 
     #[tool(description = "Führt einen Shell-Befehl als der angemeldete Linux-User aus. Der Nutzer muss jeden Befehl bestätigen.", annotations(destructive_hint = true))]
