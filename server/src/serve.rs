@@ -3,7 +3,7 @@
 use crate::accounts::{self, Who};
 use crate::{audit, console, recording, screen, services, sudo, tasks};
 use anyhow::{Context, Result};
-use rustrack_shared::protocol::{AuditKind, MAX_REQUEST_LINE, encode};
+use rustrack_shared::protocol::{AuditKind, FileAction, MAX_REQUEST_LINE, encode};
 use rustrack_shared::rights::Screen;
 use rustrack_shared::{AgentInfo, NO_ACCOUNT, Op, PROTOCOL_VERSION, Reply, Request, Response, SOCKET_PATH, Sampler, SignalKind};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -250,8 +250,9 @@ fn handle(who: &Who, op: Op) -> Result<Reply, String> {
             if !who.rights.files {
                 return Err("Dieser Account hat kein Recht auf Dateien.".into());
             }
-            // Schreibt der Server selbst mit, stünde es sonst doppelt da. Gescheitertes sieht nur der Client.
-            if !recording::active() || r.error.is_some() {
+            // Schreibt der Server selbst mit, stünde es sonst doppelt da. Gescheitertes sieht nur der Client, und Kopieren und Entpacken
+            // wären sonst nur als langer Befehl zu erkennen.
+            if !recording::active() || r.error.is_some() || matches!(r.action, FileAction::Copy | FileAction::Extract) {
                 audit::log(AuditKind::File, &who.name, &r.text(), r.error.as_deref());
             }
             return Ok(Reply::Done);

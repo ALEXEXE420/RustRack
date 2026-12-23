@@ -40,7 +40,7 @@ pub enum Op {
     DeleteAccount { name: String, with_user: bool },
     /// Die letzten Aktionen aller Accounts, nur für root
     Audit,
-    /// Dasselbe gefiltert, auf dem Server durchsucht (ab Agent 0.7.0). Ohne `kind`: alles außer Befehlen.
+    /// Dasselbe gefiltert, auf dem Server durchsucht (ab Agent 0.7.0). Ohne `kind`: alles.
     AuditSearch { kind: Option<AuditKind>, search: String },
     /// Ob der Server auch mitschreibt, was am Agent vorbei geschieht (ab Agent 0.7.0)
     Recording,

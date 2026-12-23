@@ -181,6 +181,50 @@ async fn from_unknown_host_to_agent() {
     assert!(matches!(next(&mut rx).await, Update::Closed(_)));
 }
 
+/// Was RustRack selbst mit Dateien macht, steht bei laufender Aufzeichnung genau einmal da, unter dem richtigen Namen.
+#[tokio::test]
+#[ignore = "braucht einen echten Server (keinen Container) mit Agent und eingeschalteter Aufzeichnung"]
+async fn recorded_once() {
+    use crate::remote;
+    let (c, mut rx) = open("root", "test1234", Mode::Agentless, None);
+    let Update::UnknownHost { fingerprint: fp } = next(&mut rx).await else { panic!("muss nachfragen") };
+    drop(c);
+    let (_c, mut rx) = open("root", "test1234", Mode::Ask, Some(&fp));
+    let l = ready(&mut rx).await;
+    let s = l.sftp().await.unwrap();
+    let base = format!("/root/probe-{}", std::process::id());
+    let j = |p: &str| sftp::join(&base, p);
+    let one = |p: &str| [j(p)];
+    let local = std::env::temp_dir().join(format!("rustrack-probe-{}", std::process::id()));
+    std::fs::create_dir_all(local.join("neu")).unwrap();
+    std::fs::write(local.join("hoch.txt"), b"hallo\n").unwrap();
+    let p = sftp::Progress::default();
+    l.logged(FileAction::NewFolder, &[base.clone()], None, async { Ok(s.create_dir(base.as_str()).await?) }).await.unwrap();
+    s.create_dir(j("ziel")).await.unwrap();
+    let up = [local.join("hoch.txt")];
+    l.logged(FileAction::Upload, &one("hoch.txt"), None, sftp::upload(&s, &up, &base, &p)).await.unwrap();
+    let e = sftp::list(&s, &base).await.unwrap().1.into_iter().find(|e| e.name == "hoch.txt").unwrap();
+    let down = [(j("hoch.txt"), e)];
+    l.logged(FileAction::Download, &one("hoch.txt"), None, sftp::download(&s, &down, &local.join("neu"), &p)).await.unwrap();
+    l.logged(FileAction::Rename, &one("hoch.txt"), Some(&j("um.txt")), async { Ok(s.rename(j("hoch.txt"), j("um.txt")).await?) }).await.unwrap();
+    l.logged(FileAction::Edit, &one("um.txt"), None, remote::save_text(&l, &j("um.txt"), "neu\n", false)).await.unwrap();
+    l.logged(FileAction::Copy, &one("um.txt"), Some(&j("ziel")), remote::copy(&l, &one("um.txt"), &j("ziel"))).await.unwrap();
+    l.logged(FileAction::Delete, &one("ziel/um.txt"), None, sftp::delete(&s, &j("ziel/um.txt"))).await.unwrap();
+    l.logged(FileAction::Move, &one("um.txt"), Some(&j("ziel")), remote::move_to(&l, &one("um.txt"), &j("ziel"))).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(12)).await;
+    let Ok(Reply::Audit(mut all)) = l.ask(Op::AuditSearch { kind: Some(rustrack_shared::protocol::AuditKind::File), search: base.clone() }).await else { panic!("Protokoll") };
+    all.reverse();
+    let text: Vec<String> = all.iter().map(|e| format!("{} | {} | {}", e.user, e.via, e.action.replace(&base, "~"))).collect();
+    println!("{}", text.join("\n"));
+    for want in ["Neuer Ordner: ~", "Neuer Ordner: ~/ziel", "Hochladen: ~/hoch.txt", "Herunterladen: ~/hoch.txt", "Umbenennen: ~/hoch.txt → ~/um.txt", "Bearbeiten: ~/um.txt", "Kopieren: ~/um.txt → ~/ziel", "Löschen: ~/ziel/um.txt", "Verschieben: ~/um.txt → ~/ziel"] {
+        let n = text.iter().filter(|l| l.split(" | ").nth(2).is_some_and(|a| a == want || a.starts_with(&format!("{want} (")))).count();
+        assert_eq!(n, 1, "{want}");
+    }
+    assert!(text.iter().all(|l| l.starts_with("root | RustRack")));
+    sftp::delete(&s, &base).await.unwrap();
+    std::fs::remove_dir_all(local).unwrap();
+}
+
 fn watch(l: &Link) -> (tokio::sync::mpsc::UnboundedSender<rfb::Input>, UnboundedReceiver<rfb::Frame>) {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     let (out, frames) = futures::channel::mpsc::unbounded();

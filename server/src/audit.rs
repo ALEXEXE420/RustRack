@@ -39,21 +39,27 @@ pub fn write(all: &[AuditEntry]) {
     }
 }
 
-/// Die letzten passenden Einträge, der neueste zuerst.
+/// Die letzten passenden Einträge, der neueste zuerst. Ohne `kind` alles gemischt.
 pub fn recent(kind: Option<AuditKind>, search: &str) -> Vec<AuditEntry> {
-    let path = if kind == Some(AuditKind::Command) { COMMANDS } else { FILE };
     let read = |p: String| std::fs::read(p).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
-    let text = read(format!("{path}.1")) + &read(path.into());
     let needle = search.trim().to_lowercase();
     let has = |s: &str| s.to_lowercase().contains(&needle);
-    let mut found: Vec<AuditEntry> = text
-        .lines()
-        .rev()
-        .filter_map(|l| serde_json::from_str::<AuditEntry>(l).ok())
-        .filter(|e| kind.is_none_or(|k| k == e.kind) && (needle.is_empty() || has(&e.user) || has(&e.action) || has(&e.via)))
-        .take(SHOWN)
-        .collect();
+    let mut found = vec![];
+    for (path, commands) in [(FILE, false), (COMMANDS, true)] {
+        if kind.is_some_and(|k| (k == AuditKind::Command) != commands) {
+            continue;
+        }
+        let text = read(format!("{path}.1")) + &read(path.into());
+        found.extend(
+            text.lines()
+                .rev()
+                .filter_map(|l| serde_json::from_str::<AuditEntry>(l).ok())
+                .filter(|e| kind.is_none_or(|k| k == e.kind) && (needle.is_empty() || has(&e.user) || has(&e.action) || has(&e.via)))
+                .take(SHOWN),
+        );
+    }
     // Was der Kernel mitschreibt, kommt ein paar Sekunden später an
     found.sort_by_key(|e| std::cmp::Reverse(e.time));
+    found.truncate(SHOWN);
     found
 }

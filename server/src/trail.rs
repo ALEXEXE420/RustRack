@@ -13,6 +13,9 @@ const UNSET: u32 = u32::MAX;
 const QUIET: f64 = 2.;
 /// … oder sie so lange offen war.
 const LONGEST: f64 = 30.;
+/// Schreibt ein Programm immer weiter (Spieleserver), kommt nach so vielen Zeilen nur noch eine je Stunde.
+const FREE_LINES: u32 = 5;
+const SLOW: f64 = 3600.;
 const MAX_SESSIONS: usize = 2000;
 const MAX_PIDS: usize = 20_000;
 const COMMAND_CHARS: usize = 500;
@@ -226,8 +229,12 @@ pub struct Trail {
     groups: HashMap<Key, Group>,
     /// sftp-server benennt um, indem er einen zweiten Namen anlegt und den alten löscht
     links: HashMap<(u32, String), (f64, String)>,
+    /// Samba arbeitet mit geöffneten Ordnern: (Prozess, Nummer) → Pfad
+    fds: HashMap<(u32, u32), String>,
     /// Schon gemeldete Cron-Befehle und abgelehnte Anmeldungen mit dem Zeitpunkt
     told: HashMap<String, f64>,
+    /// Wie viele Zeilen ein Programm (Sitzung, Prozess, Aktion) schon hat
+    lines: HashMap<(u32, u32, &'static str), u32>,
     out: Vec<(f64, AuditEntry)>,
 }
 
@@ -286,8 +293,9 @@ fn rsync_part(path: &str) -> Option<&str> {
     (id.len() == 6 && id.bytes().all(|b| b.is_ascii_alphanumeric())).then_some(name)
 }
 
-const SHELLS: [&str; 9] = ["sh", "bash", "dash", "zsh", "fish", "ksh", "ash", "busybox", "rustrack-agent"];
+const SHELLS: [&str; 16] = ["sh", "bash", "rbash", "dash", "zsh", "fish", "ksh", "ksh93", "mksh", "ash", "csh", "tcsh", "bsd-csh", "nu", "busybox", "rustrack-agent"];
 
+#[derive(Debug, PartialEq)]
 enum Shell {
     /// Jemand tippt hinein
     Interactive,
@@ -295,26 +303,34 @@ enum Shell {
     Text(String),
 }
 
-fn shell(args: &[String]) -> Option<Shell> {
-    let name = base(args.first()?.trim_start_matches('-')).to_string();
-    if !SHELLS.contains(&name.as_str()) {
-        return None;
+/// Was für eine Shell ist das? Es zählt das Programm selbst, denn als was es sich ausgibt (`args[0]`), bestimmt der User.
+fn shell(exe: &str, args: &[String]) -> Option<Shell> {
+    if !SHELLS.contains(&base(exe)) || !(system_program(exe) || exe.starts_with("/usr/local/")) {
+        // Eine eigene Kopie der Shell im Home sähe ohne Argumente so aus
+        return (args.len() == 1 && !system_program(exe)).then_some(Shell::Interactive);
     }
-    if matches!(name.as_str(), "busybox" | "rustrack-agent") && !args[0].starts_with('-') && args.get(1).is_none_or(|a| a != "-c") {
+    let mut rest = args.get(1..)?.iter();
+    if base(exe) == "busybox" {
+        let applet = if base(&args[0]) == "busybox" { rest.next()?.as_str() } else { base(args[0].trim_start_matches('-')) };
+        if !matches!(applet, "sh" | "ash") {
+            return None;
+        }
+    }
+    if exe == AGENT_PATH && !args[0].starts_with('-') && args.get(1).is_none_or(|a| a != "-c") {
         return None;
     }
     let mut command = false;
-    let mut rest = args[1..].iter();
-    for a in rest.by_ref() {
+    while let Some(a) = rest.next() {
         if a == "--" {
             break;
+        }
+        if matches!(a.trim_start_matches('-'), "rcfile" | "init-file") {
+            rest.next();
+            continue;
         }
         if !a.starts_with(['-', '+']) {
             // erstes Wort ohne Strich: der Befehl oder eine Skriptdatei
             return command.then(|| Shell::Text(a.clone()));
-        }
-        if matches!(a.as_str(), "--rcfile" | "--init-file") {
-            return None;
         }
         command |= !a.starts_with("--") && a.starts_with('-') && a.contains('c');
     }
@@ -324,6 +340,13 @@ fn shell(args: &[String]) -> Option<Shell> {
         None if command => None,
         None => Some(Shell::Interactive),
     }
+}
+
+/// Programme, aus denen heraus jemand weitere Befehle tippen kann: Was sie starten, zählt wie in einer Shell.
+fn hosts_commands(exe: &str, args: &[String]) -> bool {
+    let name = base(exe);
+    ["vi", "vim", "nvim", "less", "more", "most", "mc", "emacs", "nano", "ranger", "gdb", "ftp", "sftp"].iter().any(|p| name == *p || name.starts_with(&format!("{p}.")) || name.starts_with(&format!("{p}-")))
+        || (args.len() == 1 && ["python", "perl", "ruby", "node", "lua", "php", "irb", "ipython"].iter().any(|p| name.starts_with(p)))
 }
 
 /// Was RustRack selbst und die Startdateien der Shell aufrufen, und reines Ansehen. Alles andere kommt ins Protokoll.
@@ -338,13 +361,23 @@ fn boring(exe: &str, args: &[String]) -> bool {
     if exe.starts_with("/usr/lib/systemd/user-environment-generators/") {
         return true;
     }
-    match (base(a.first().copied().unwrap_or_default()), a.get(1..).unwrap_or_default()) {
+    // Das echte Programm, nicht der Name, den es sich gibt. Sammelprogramme entscheiden dagegen selbst nach diesem Namen.
+    let name = if matches!(base(exe), "coreutils" | "busybox" | "toybox") { base(a.first().copied().unwrap_or_default()) } else { base(exe) };
+    match (name, a.get(1..).unwrap_or_default()) {
         (SFTP, []) | ("df", ["-P", "-T", "-k"]) | ("systemctl", ["is-active", "--quiet", _] | ["--user", "set-environment" | "unset-environment", ..]) => true,
-        ("systemd-executor", _) | ("id", _) | ("locale", []) | ("dircolors", _) | ("lesspipe", _) | ("clear_console", _) | ("tty", _) | ("groups", _) => true,
+        ("systemd-executor", _) | ("id", _) | ("locale", []) | ("dircolors", _) | ("clear_console", _) | ("tty", _) | ("groups", _) => true,
+        ("dash" | "bash" | "sh", ["/usr/bin/lesspipe" | "/bin/lesspipe" | "/usr/bin/clear_console", ..]) => true,
         ("run-parts", r) => r.first() == Some(&"--list"),
         ("ls" | "clear" | "whoami" | "uname" | "hostname" | "basename" | "dirname" | "tput" | "stty" | "mesg" | "sleep", _) => true,
         _ => false,
     }
+}
+
+/// Gibt sich ein Programm als ein anderes aus (`exec -a`)? Übliche Zweitnamen wie python3 → python3.13 zählen nicht.
+fn disguised(exe: &str, args: &[String]) -> bool {
+    let (real, name) = (base(exe), base(args.first().map_or("", |a| a.trim_start_matches('-'))));
+    let shells = |n: &str| SHELLS.contains(&n);
+    !(real.contains(name) && !name.is_empty() || name.contains(real) || (shells(real) && shells(name)) || matches!(real, "coreutils" | "toybox"))
 }
 
 /// Passwörter in Befehlszeilen nicht mitschreiben, soweit sie sich erkennen lassen
@@ -425,22 +458,27 @@ fn cut(s: &str, max: usize) -> String {
 
 impl Default for Trail {
     fn default() -> Self {
-        Trail { sessions: HashMap::new(), order: VecDeque::new(), groups: HashMap::new(), links: HashMap::new(), told: HashMap::new(), out: vec![] }
+        Trail { sessions: HashMap::new(), order: VecDeque::new(), groups: HashMap::new(), links: HashMap::new(), fds: HashMap::new(), told: HashMap::new(), lines: HashMap::new(), out: vec![] }
     }
 }
 
 impl Trail {
     /// Nichts mehr offen, was bei einem Neustart verloren ginge
     pub fn idle(&self) -> bool {
-        self.groups.is_empty() && self.links.is_empty()
+        self.links.is_empty() && self.groups.iter().all(|(k, g)| self.slow(k, g))
+    }
+
+    fn slow(&self, k: &Key, g: &Group) -> bool {
+        g.program.is_some() && self.lines.get(&(k.session, k.pid, k.action)).is_some_and(|n| *n >= FREE_LINES)
     }
 
     /// Nimmt vollständige Ereignisse entgegen (Zeilen in der Reihenfolge der Datei).
     pub fn feed<'a>(&mut self, lines: impl Iterator<Item = &'a str>, sys: &dyn System) {
-        let mut events: BTreeMap<u64, Event> = BTreeMap::new();
+        // Die Nummern beginnen nach einem Neustart des Servers von vorn, eindeutig sind sie nur mit der Zeit
+        let mut events: BTreeMap<(u64, u64), Event> = BTreeMap::new();
         for l in lines {
             if let Some((kind, time, id, rest)) = head(l) {
-                let e = events.entry(id).or_default();
+                let e = events.entry(((time * 1000.).round() as u64, id)).or_default();
                 e.time = time;
                 add(e, kind, rest);
             }
@@ -450,18 +488,24 @@ impl Trail {
         }
     }
 
-    /// Gibt fertige Einträge ab. `now` = `None`: alles, auch was noch offen ist.
-    pub fn take(&mut self, now: Option<f64>) -> Vec<AuditEntry> {
-        let due = |first: f64, last: f64| now.is_none_or(|n| n - last > QUIET || n - first > LONGEST);
+    /// Gibt fertige Einträge ab. `hurry`: auch, was noch offen ist, außer bei Dauerläufern. `now` = `None`: wirklich alles.
+    pub fn take(&mut self, now: Option<f64>, hurry: bool) -> Vec<AuditEntry> {
+        let due = |first: f64, last: f64| now.is_none_or(|n| hurry || n - last > QUIET || n - first > LONGEST);
         let mut ready: Vec<(Key, Group)> = vec![];
-        let keys: Vec<Key> = self.groups.iter().filter(|(_, g)| due(g.first, g.last)).map(|(k, _)| k.clone()).collect();
+        let keys: Vec<Key> = self.groups.iter().filter(|(k, g)| if self.slow(k, g) { now.is_none_or(|n| n - g.first > SLOW) } else { due(g.first, g.last) }).map(|(k, _)| k.clone()).collect();
         for k in keys {
             if let Some(g) = self.groups.remove(&k) {
                 ready.push((k, g));
             }
         }
         self.links.retain(|_, l| !due(l.0, l.0));
+        if self.lines.len() > MAX_PIDS {
+            self.lines.clear();
+        }
         for (k, g) in ready {
+            if g.program.is_some() {
+                *self.lines.entry((k.session, k.pid, k.action)).or_default() += 1;
+            }
             let report = FileReport { action: g.action, more: g.more, to: g.to, error: None, paths: g.paths };
             if ["Cron", BACKGROUND].contains(&k.via.as_str()) && !self.first(format!("{}\0{}\0{:?}", k.user, k.action, report.paths), g.first, 24. * 3600.) {
                 continue;
@@ -624,7 +668,10 @@ impl Trail {
         }
         let (by_shell, by_known, was_known) = (s.shells.contains(&ppid), s.known.contains_key(&ppid), s.known.get(&pid).is_some_and(|t| time - t < 2.));
         s.shells.remove(&pid);
-        let what = shell(&args);
+        self.lines.retain(|k, _| k.1 != pid);
+        let s = self.session(id);
+        let what = shell(exe, &args);
+        let real = if disguised(exe, &args) { format!(" [{}]", cut(exe, 100)) } else { String::new() };
         if let Some(Shell::Interactive) = what {
             s.shells.insert(pid);
             s.known.remove(&pid);
@@ -655,11 +702,11 @@ impl Trail {
             return;
         }
         let whole = args.join(" ");
-        if !by_shell && s.sudo.iter().any(|l| l.ends_with(&whole)) {
+        if !by_shell && s.sudo.iter().any(|l| l.ends_with(&format!(" {whole}"))) {
             s.known.insert(pid, time);
             return;
         }
-        if matches!(args.first().map(|a| base(a)), Some("sudo" | "doas")) {
+        if system_program(exe) && matches!(base(exe), "sudo" | "doas") {
             s.sudo.push_back(format!(" {whole}"));
             if s.sudo.len() > 20 {
                 s.sudo.pop_front();
@@ -681,7 +728,7 @@ impl Trail {
                     s.rustrack = true;
                 }
                 // Nicht als bekannt merken: Hinge an so einem Text noch etwas anderes, käme es als eigener Befehl ins Protokoll
-                let own = t == BRIDGE_COMMAND || t == CHECK_COMMAND || t == "LC_ALL=C df -P -T -k 2>/dev/null" || (system_program(&t) && base(&t) == SFTP) || (t.starts_with("cd -- ") && t.ends_with("; exec \"${SHELL:-/bin/sh}\" -l"));
+                let own = t == BRIDGE_COMMAND || t == CHECK_COMMAND || t == "LC_ALL=C df -P -T -k 2>/dev/null" || (system_program(&t) && base(&t) == SFTP && t.chars().all(|c| c.is_ascii_alphanumeric() || "/-_.".contains(c))) || (t.starts_with("cd -- ") && t.ends_with("; exec \"${SHELL:-/bin/sh}\" -l"));
                 if own {
                     return;
                 }
@@ -690,6 +737,9 @@ impl Trail {
             _ if boring(exe, &args) => return,
             _ => masked(&args).iter().map(|a| quoted(a)).collect::<Vec<_>>().join(" "),
         };
+        if hosts_commands(exe, &args) {
+            s.shells.insert(pid);
+        }
         if !s.shells.contains(&pid) {
             s.known.insert(pid, time);
         }
@@ -698,9 +748,8 @@ impl Trail {
             return;
         }
         let kind = if about_services(&line) { AuditKind::Service } else { AuditKind::Command };
-        let program = args.first().map(|a| base(a)).unwrap_or_default();
-        let root = if root && !matches!(program, "sudo" | "su" | "pkexec" | "doas" | "passwd") { " (als root)" } else { "" };
-        self.say(time, user, via, kind, format!("Befehl: {}{root}", cut(&line, COMMAND_CHARS)), None);
+        let root = if root && !matches!(base(exe), "sudo" | "su" | "pkexec" | "doas" | "passwd") { " (als root)" } else { "" };
+        self.say(time, user, via, kind, format!("Befehl: {}{real}{root}", cut(&line, COMMAND_CHARS)), None);
     }
 
     fn kill(&mut self, e: &Event, c: &Fields, nr: u32, ses: u32, exe: &str, user: String, via: String) {
@@ -737,8 +786,15 @@ impl Trail {
         // Relativ zu einem geöffneten Ordner: Der steht nicht im Ereignis, also keinen Pfad erfinden
         let loose = at && (hex("a0") as u32) != (-100i32) as u32;
         let root = if share || ssh { sys.root_of(pid) } else { String::new() };
+        // Bei Samba sind alle geöffneten Ordner bekannt; beim Umbenennen steht der des Ziels an dritter Stelle
+        let opened = |fd: u64| self.fds.get(&(pid, fd as u32)).filter(|_| share);
         let full = |i: &Item| {
-            if i.name.starts_with('/') {
+            let place = if i.kind == "CREATE" && matches!(call, Call::Rename | Call::Link) { "a2" } else { "a0" };
+            if let Some(p) = i.name.strip_prefix("/proc/self/fd/").and_then(|n| opened(n.parse().ok()?)) {
+                p.clone()
+            } else if let Some(dir) = opened(hex(place)).filter(|_| at && !i.name.starts_with('/') && hex(place) as u32 != (-100i32) as u32) {
+                normal(&format!("{dir}/{}", i.name))
+            } else if i.name.starts_with('/') {
                 format!("{root}{}", normal(&i.name))
             } else if loose || e.cwd.is_empty() {
                 format!("…/{}", i.name.trim_start_matches("./"))
@@ -760,14 +816,24 @@ impl Trail {
                     _ => hex(if at { "a2" } else { "a1" }),
                 };
                 let i = made.unwrap_or(first);
+                let p = full(i);
+                if share && let Some(fd) = c.get("exit").and_then(|v| v.parse().ok()) {
+                    if self.fds.len() > MAX_PIDS {
+                        self.fds.clear();
+                    }
+                    self.fds.insert((pid, fd), p.clone());
+                }
                 if i.dir {
+                    return;
+                }
+                // O_PATH: nur nachsehen, ohne den Inhalt zu öffnen
+                if flags & 0x200000 != 0 {
                     return;
                 }
                 // Mit diesem Zusatz (O_CLOEXEC) öffnet die Systembibliothek ihre eigenen Dateien, etwa die Userliste
                 if flags & 3 == 0 && (!transfer || (flags & 0x80000 != 0 && !share)) {
                     return;
                 }
-                let p = full(i);
                 if flags & 3 == 0 {
                     (FileAction::Download, p, None)
                 } else if let Some(name) = without_part(&p, ".teil") {
@@ -797,6 +863,7 @@ impl Trail {
             Call::Exec | Call::Kill => return,
         };
         let noise = under(&path, &["/dev", "/proc", "/sys"])
+            || (share && action == FileAction::Download && under(&path, &["/etc", "/usr", "/lib", "/lib64", "/run", "/var/lib/samba"]))
             || (ssh && under(&path, &["/etc", "/run", "/var/log", "/var/lib", "/usr", "/lib", "/tmp"]))
             || (!transfer && under(&path, &["/run", "/tmp", "/var/tmp", "/var/lib/systemd", "/var/lib/sudo", "/var/cache"]))
             || (!transfer && action == FileAction::Edit && (under(&path, &["/var/log"]) || path.contains("/.cache/") || path.ends_with(".swp") || path.ends_with(".swpx")
@@ -808,6 +875,14 @@ impl Trail {
         let (action, path, to) = match (program == "rsync" && transfer).then(|| rsync_part(&path)).flatten() {
             Some(_) if action == FileAction::Upload => return,
             Some(name) if action == FileAction::Move && to.as_deref().is_some_and(|t| base(t) == name) => (FileAction::Upload, to.unwrap_or_default(), None),
+            _ => (action, path, to),
+        };
+        // Samba legt Ordner unter einem Zwischennamen an, Pure-FTPd löscht über einen
+        let (action, path, to) = match action {
+            FileAction::NewFolder if share && base(&path).starts_with(".::TMPNAME:") => return,
+            FileAction::Move if share && base(&path).starts_with(".::TMPNAME:") => (FileAction::NewFolder, to.unwrap_or_default(), None),
+            FileAction::Move if share && to.as_deref().is_some_and(|t| base(t).starts_with(".pureftpd-rename.")) => (FileAction::Delete, path, None),
+            FileAction::Delete if share && base(&path).starts_with(".pureftpd-rename.") => return,
             _ => (action, path, to),
         };
         // Das Ende einer Übertragung von RustRack: Sie steht schon seit ihrem Anfang da
@@ -881,7 +956,7 @@ mod tests {
     fn run(text: &str) -> Vec<String> {
         let mut t = Trail::default();
         t.feed(text.lines(), &Users);
-        t.take(None).iter().map(show).collect()
+        t.take(None, false).iter().map(show).collect()
     }
 
     /// Echte Zeilen aus einem Debian 13: SFTP, FTP, Shell mit sudo
@@ -929,6 +1004,56 @@ mod tests {
         let got: Vec<String> = run(&text).iter().map(|l| l.rsplit(" | ").next().unwrap().to_string()).collect();
         assert_eq!(got[..4], ["Befehl: bash ./backup.sh", "Befehl: ls", "Befehl: bash", "Befehl: mysql -uroot -p*** --token=***"], "{got:?}");
         assert!(got[4].contains("rm x"), "{got:?}");
+    }
+
+    #[test]
+    fn nobody_hides_behind_a_name_or_an_odd_shell() {
+        let login = exec(1, 9, 10, "/usr/bin/bash", &["-bash"]);
+        let one = |exe: &str, args: &[&str]| run(&(login.clone() + &exec(2, 10, 11, exe, args)));
+        for name in ["ls", "bash", "sudo", "sleep"] {
+            let got = one("/usr/bin/curl", &[name, "http://x"]);
+            assert!(got.len() == 1 && got[0].contains("[/usr/bin/curl]"), "{name}: {got:?}");
+        }
+        // Auch ohne Shell davor, z. B. aus einer Klammer heraus
+        assert_eq!(run(&exec(5, 77, 78, "/usr/bin/curl", &["bash"])).len(), 1);
+        for (exe, args) in [
+            ("/usr/bin/bash", &["bash", "--rcfile", "/tmp/x"][..]),
+            ("/usr/bin/bash", &["bash", "-rcfile", ".bashrc"]),
+            ("/usr/bin/bash", &["bash", "--init-file", "x", "-i"]),
+            ("/usr/bin/tcsh", &["tcsh"]),
+            ("/usr/bin/busybox", &["busybox", "sh"]),
+            ("/home/alex/meins", &["./meins"]),
+            ("/usr/bin/vim.basic", &["vi", "a.txt"]),
+            ("/usr/bin/python3.13", &["python3"]),
+        ] {
+            let got = run(&(login.clone() + &exec(2, 10, 11, exe, args) + &exec(3, 11, 12, "/usr/bin/rm", &["rm", "geheim"])));
+            assert!(got.len() == 2 && got[1].contains("rm geheim"), "{exe}: {got:?}");
+        }
+        // Als Shell der Anmeldung
+        let got = run(&(exec(1, 9, 10, "/usr/bin/tcsh", &["-tcsh"]) + &exec(2, 10, 11, "/usr/bin/rm", &["rm", "x"])));
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert_eq!(run(&exec(1, 9, 10, "/usr/bin/bash", &["bash", "-c", "/usr/bin/true; echo x > /sftp-server"])).len(), 1);
+    }
+
+    #[test]
+    fn numbers_start_over_after_a_restart() {
+        let a = exec(7, 1, 20, "/usr/bin/rm", &["rm", "vorher"]);
+        let b = exec(7, 1, 30, "/usr/bin/rm", &["rm", "nachher"]).replace("audit(7.0:", "audit(900.0:");
+        assert_eq!(run(&(a + &b)).iter().map(|l| l.rsplit(' ').next().unwrap().to_string()).collect::<Vec<_>>(), ["vorher", "nachher"]);
+    }
+
+    #[test]
+    fn a_program_that_writes_all_day_stays_short() {
+        let mut t = Trail::default();
+        let mut lines = 0;
+        for i in 0..2880u32 {
+            let time = 1000 + i * 30;
+            let l = format!("type=SYSCALL msg=audit({time}.0:{i}): arch=c000003e syscall=257 success=yes a0=ffffff9c a2=241 ppid=1 pid=7 auid=1000 uid=1000 euid=1000 ses=4 exe=\"/usr/bin/java\"\ntype=PATH msg=audit({time}.0:{i}): item=0 name=\"/srv/welt/{i}\" nametype=CREATE\n");
+            t.feed(l.lines(), &Users);
+            lines += t.take(Some(f64::from(time) + 5.), false).len();
+        }
+        assert!((20..=35).contains(&lines), "{lines}");
+        assert!(t.idle());
     }
 
     #[test]

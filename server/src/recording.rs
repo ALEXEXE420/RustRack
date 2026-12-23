@@ -107,6 +107,7 @@ fn rules(arch: &str, desktop: Option<u32>, internal: bool, there: impl Fn(&str) 
         }
         for (exe, _) in SHARES.iter().filter(|s| there(s.0)) {
             add(read, &format!("-F exe={exe} -F auid=unset -F euid!=0"), "read");
+            add("openat2", &format!("-F exe={exe} -F auid=unset -F euid!=0"), "read");
             add(files, &format!("-F exe={exe} -F auid=unset -F euid!=0"), "file");
         }
     }
@@ -142,9 +143,7 @@ fn apply(rules: &[String]) -> Result<(), String> {
     if auditctl(&["-l"])?.contains("never,task") {
         auditctl(&["-d", "never,task"])?;
     }
-    // Lieber fehlt bei Überlast ein Eintrag, als dass Programme auf dem Server warten
-    let _ = auditctl(&["-b", "32768"]);
-    let _ = auditctl(&["--backlog_wait_time", "100"]);
+    tune();
     let mut kept = vec!["## Von RustRack (Accounts → Protokoll). Änderungen werden überschrieben.".to_string(), "-b 32768".into(), "--backlog_wait_time 100".into()];
     for r in rules {
         match auditctl(&r.split(' ').collect::<Vec<_>>()) {
@@ -178,6 +177,15 @@ fn missing() -> Option<String> {
         return Some("Die Regeln der Aufzeichnung fehlen.".into());
     }
     None
+}
+
+/// Lieber fehlt bei Überlast ein Eintrag, als dass Programme auf dem Server warten. Beim Start des Servers setzt die Vorgabe der
+/// Distribution das zurück.
+fn tune() {
+    if auditctl(&["-s"]).is_ok_and(|s| number(&s, "backlog_wait_time") != Some(100) || number(&s, "backlog_limit").unwrap_or(0) < 32768) {
+        let _ = auditctl(&["-b", "32768"]);
+        let _ = auditctl(&["--backlog_wait_time", "100"]);
+    }
 }
 
 fn start_auditd() -> Result<(), String> {
@@ -254,8 +262,8 @@ fn find(dir_log: &str, inode: u64) -> Option<(PathBuf, u32)> {
 }
 
 /// Bis wohin die Ereignisse in `text` vollständig sind: Zeilen verschiedener Ereignisse können sich mischen, deshalb wartet alles ab
-/// dem ersten, das jünger als eine Sekunde ist. `still`: Es kommt nichts mehr nach.
-fn complete(text: &str, still: bool) -> usize {
+/// dem ersten, das jünger als eine Sekunde ist. `still`: Es kommt nichts mehr nach. `full`: Das Stück ist so groß wie erlaubt.
+fn complete(text: &str, still: bool, full: bool) -> usize {
     let end = text.rfind('\n').map_or(0, |i| i + 1);
     if still {
         return end;
@@ -265,7 +273,8 @@ fn complete(text: &str, still: bool) -> usize {
     let mut at = 0;
     for l in text[..end].split_inclusive('\n') {
         if time(l).is_some_and(|t| t > newest - 1.) {
-            return at;
+            // Ein ganzes Stück aus weniger als einer Sekunde: weiterlesen, sonst ginge es hier nie voran
+            return if at == 0 && full { end } else { at };
         }
         at += l.len();
     }
@@ -282,13 +291,15 @@ pub fn run() {
     let (mut trail, mut read, mut checked, mut lost, mut size) = (Trail::default(), None::<State>, None::<Instant>, None::<u64>, 0);
     let mut saved = Instant::now();
     // Nach einem Neustart wird ab dem letzten festen Stand noch einmal gelesen: Was davon schon im Protokoll steht, nicht wieder eintragen
-    let seen: Vec<AuditEntry> = [None, Some(AuditKind::Command)].into_iter().flat_map(|k| audit::recent(k, "")).collect();
+    let seen: Vec<AuditEntry> = [AuditKind::Other, AuditKind::File, AuditKind::Service, AuditKind::Login, AuditKind::Command].into_iter().flat_map(|k| audit::recent(Some(k), "")).collect();
+    let mut behind = false;
     loop {
-        std::thread::sleep(Duration::from_secs(1));
+        // Gibt es noch mehr zu lesen, gleich weiter
+        std::thread::sleep(Duration::from_millis(if behind { 20 } else { 1000 }));
         let state = load();
         if !state.on {
             if read.take().is_some() {
-                audit::write(&trail.take(None));
+                audit::write(&trail.take(None, false));
                 trail = Trail::default();
             }
             ACTIVE.store(false, Ordering::SeqCst);
@@ -307,12 +318,14 @@ pub fn run() {
                 state
             }
         };
+        let before = pos.clone();
         let still = step(LOG, &mut pos, &mut size, &mut trail, &server);
+        behind = !still && pos != before;
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0., |d| d.as_secs_f64());
         // Beim Aufholen nach einer Pause gehören die Zeiten zu den Ereignissen, nicht zur Uhr
-        let mut ready = if still { trail.take(Some(now)) } else { vec![] };
+        let mut ready = if still { trail.take(Some(now), false) } else { vec![] };
         if !trail.idle() && saved.elapsed() > Duration::from_secs(60) {
-            ready.extend(trail.take(None));
+            ready.extend(trail.take(Some(now), true));
         }
         ready.retain(|e| !seen.contains(e));
         audit::write(&ready);
@@ -344,7 +357,7 @@ fn recall(log: &str, pos: &State, trail: &mut Trail, server: &dyn System) {
     });
     if read.is_ok() {
         trail.feed(String::from_utf8_lossy(&buf).lines(), server);
-        trail.take(None);
+        trail.take(None, false);
     }
 }
 
@@ -376,7 +389,7 @@ fn step(log: &str, pos: &mut State, size: &mut u64, trail: &mut Trail, server: &
     let bytes = buf.len();
     let text = String::from_utf8_lossy(&buf);
     // Bei kaputten Zeichen stimmen die Längen nicht mehr: Dann zählt das ganze Stück
-    let end = if text.len() == bytes { complete(&text, still) } else { text.len() };
+    let end = if text.len() == bytes { complete(&text, still, bytes as u64 == CHUNK) } else { text.len() };
     trail.feed(text[..end].lines(), server);
     pos.offset += if text.len() == bytes { end as u64 } else { bytes as u64 };
     if n > 0 && still {
@@ -396,6 +409,7 @@ fn check(lost: &mut Option<u64>) {
     if !load().on {
         return;
     }
+    tune();
     let rules = wanted();
     let current = std::fs::read_to_string(RULES).unwrap_or_default();
     let why = missing();
@@ -443,9 +457,12 @@ mod tests {
     fn events_wait_until_they_are_whole() {
         let l = |t: &str, id: u32| format!("type=CWD msg=audit({t}:{id}): cwd=\"/\"\n");
         let text = [l("10.0", 1), l("20.0", 2), l("20.5", 3), "type=CWD msg=au".to_string()].concat();
-        assert_eq!(complete(&text, false), l("10.0", 1).len());
-        assert_eq!(complete(&text, true), text.rfind('\n').unwrap() + 1);
-        assert_eq!(complete("halb", true), 0);
+        assert_eq!(complete(&text, false, false), l("10.0", 1).len());
+        assert_eq!(complete(&text, true, false), text.rfind('\n').unwrap() + 1);
+        assert_eq!(complete("halb", true, false), 0);
+        // Sehr viel auf einmal: Es muss trotzdem weitergehen
+        let burst = l("30.0", 1).repeat(1000);
+        assert_eq!((complete(&burst, false, false), complete(&burst, false, true)), (0, burst.len()));
     }
 
     #[test]
@@ -471,7 +488,7 @@ mod tests {
         for _ in 0..5 {
             step(&log, &mut pos, &mut size, &mut t, &Nobody);
         }
-        let got: Vec<String> = t.take(None).into_iter().map(|e| e.action).collect();
+        let got: Vec<String> = t.take(None, false).into_iter().map(|e| e.action).collect();
         assert_eq!(got, ["Befehl: eins", "Befehl: zwei"]);
         std::fs::remove_dir_all(dir).unwrap();
     }
