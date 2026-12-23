@@ -452,12 +452,8 @@ impl App {
         let Some(Session { phase: Phase::Ready(w), .. }) = self.sessions.get(&id) else { return };
         let mut target = w.read(cx).link.target().clone();
         target.mode = Mode::Ask;
-        if let Some(s) = self.store.servers.iter_mut().find(|s| s.id == id) {
-            target.known_host = self.store.known_hosts.get(&store::host_id(&s.host, s.port)).cloned();
-            s.mode = Mode::Ask;
-        }
+        target.known_host = self.store.known_hosts.get(&store::host_id(&target.host, target.port)).cloned();
         self.remember_agentless = false;
-        self.save();
         self.open(id, target, None, window, cx);
         self.publish_links(cx);
     }
@@ -506,10 +502,17 @@ impl App {
             }
             Update::Ready(link) => {
                 let version = link.agent().map(|a| a.version.clone()).unwrap_or_default();
+                // Erst jetzt merken: Wer keinen Account hat, käme sonst auch ohne Agent nicht mehr hinein
+                let with_agent = link.agent().is_some();
                 s.phase = Phase::Ready(cx.new(|cx| Workspace::new(link, window, cx)));
                 self.store_secret(id);
-                if let Some(s) = self.store.servers.iter_mut().find(|s| s.id == id && s.agent_version != version) {
+                if let Some(s) = self.store.servers.iter_mut().find(|s| s.id == id)
+                    && (s.agent_version != version || with_agent && s.mode != Mode::Ask)
+                {
                     s.agent_version = version;
+                    if with_agent {
+                        s.mode = Mode::Ask;
+                    }
                     self.save();
                 }
             }

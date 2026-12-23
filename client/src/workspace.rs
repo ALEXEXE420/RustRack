@@ -81,7 +81,7 @@ impl Workspace {
         match self.link.agent() {
             None => Some(t("Bildschirm und Accounts fehlen, weil du ohne Agent verbunden bist.").into()),
             Some(a) if !r.accounts && r.screen == Screen::None => {
-                Some(tf!("Bildschirm und Accounts fehlen: Deine Rolle ist „{}“. Ändern kann das ein Admin.", t(a.role.label())).into())
+                Some(tf!("Bildschirm und Accounts fehlen: Deine Rolle ist „{}“. Zum Admin machen kann dich nur root.", t(a.role.label())).into())
             }
             Some(_) => None,
         }

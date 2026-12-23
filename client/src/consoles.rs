@@ -137,7 +137,11 @@ impl Consoles {
         if let Tab::Service(unit) = &tab
             && !self.open.contains_key(unit)
         {
-            self.make_room();
+            if !self.make_room() {
+                self.focus(window, cx);
+                cx.notify();
+                return;
+            }
             let pid = self.services.iter().find(|s| s.unit == *unit).map_or(0, |s| s.pid);
             let t = cx.new(|cx| Terminal::new(self.link.clone(), Source::Service { unit: unit.clone(), pid }, window, cx));
             self.open.insert(unit.clone(), t);
@@ -161,13 +165,18 @@ impl Consoles {
         }
     }
 
-    /// Schließt im Hintergrund offene Dienst-Konsolen, wenn es zu viele werden: Ihren Verlauf hat der Server, beim nächsten Klick ist
+    /// Schließt offene Dienst-Konsolen, wenn es zu viele werden: Ihren Verlauf hat der Server, beim nächsten Klick ist
     /// alles wieder da. Falsch, wenn trotzdem kein Platz ist.
     fn make_room(&mut self) -> bool {
-        let count = |s: &Self| usize::from(s.main.is_some()) + s.shells.len() + s.open.len();
-        while count(self) >= MAX_OPEN {
-            let spare = self.open.keys().find(|u| self.active != Tab::Service(u.to_string())).cloned();
-            let Some(unit) = spare else { return false };
+        let shells = usize::from(self.main.is_some()) + self.shells.len();
+        if shells >= MAX_OPEN {
+            self.error = Some(t("Mehr Konsolen gleichzeitig gehen nicht. Schließe zuerst eine mit dem X.").into());
+            return false;
+        }
+        while shells + self.open.len() >= MAX_OPEN {
+            // Die sichtbare zuletzt; auch sie darf weg, denn gleich ist ein anderer Tab vorn
+            let hidden = self.open.keys().find(|u| self.active != Tab::Service(u.to_string()));
+            let Some(unit) = hidden.or(self.open.keys().next()).cloned() else { break };
             self.open.remove(&unit);
         }
         true
@@ -179,7 +188,6 @@ impl Consoles {
             return;
         }
         if !self.make_room() {
-            self.error = Some(t("Mehr Konsolen gleichzeitig gehen nicht. Schließe zuerst eine mit dem X.").into());
             self.focus(window, cx);
             cx.notify();
             return;
