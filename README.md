@@ -98,8 +98,9 @@ Jeder Account ist ein Linux-User. Das Passwort steht deshalb nur als Hash in `/e
 - Das gilt innerhalb von RustRack. Wer auf dem Server selbst sudo hat, ist dort für Linux root.
 - **Protokoll, nur für root:** Unter Accounts → Protokoll stehen die letzten 250 Aktionen: wer Dateien hoch- oder heruntergeladen,
   verschoben, umbenannt, kopiert, gelöscht, geöffnet oder bearbeitet hat, wer Dienste gestartet oder gestoppt, Prozesse beendet oder
-  Accounts geändert hat. Die Datei dazu: `/var/lib/rustrack/audit.log`. Dateiaktionen meldet das Programm dem Agent. Was jemand direkt
-  über SSH oder mit einem anderen SFTP-Programm macht, steht deshalb nicht darin.
+  Accounts geändert hat. Die Datei dazu: `/var/lib/rustrack/audit.log`. Dateiaktionen meldet das Programm (ab 0.6.0)
+  dem Agent. Was jemand in eine Konsole tippt oder mit einem anderen Programm macht, fehlt deshalb. Wer auf dem Server sudo hat,
+  kann die Datei auch ohne RustRack lesen.
 
 ## Konsolen
 

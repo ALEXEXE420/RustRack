@@ -459,7 +459,7 @@ impl Accounts {
                     .on_click(cx.listener(|this, _, window, cx| this.load_audit(window, cx))),
             )
             .child(self.back(t("Zurück"), p, cx));
-        let note = t("Die letzten 250 Aktionen, nur für root sichtbar. Was jemand direkt über SSH oder mit einem anderen SFTP-Programm macht, steht hier nicht.");
+        let note = t("Die letzten 250 Aktionen, nur für root sichtbar. Dateiaktionen stehen nur darin, wenn jemand RustRack ab 0.6.0 mit Agent benutzt. Was jemand in eine Konsole tippt oder mit einem anderen Programm macht, fehlt.");
         v_flex().gap(px(10.)).child(head).child(div().text_size(px(12.5)).text_color(p.text_secondary).child(note)).child(
             v_flex().children(rows.is_empty().then(|| div().py(px(12.)).text_size(px(12.5)).text_color(p.text_tertiary).child(t("Keine Einträge.")))).children(rows.into_iter().map(|(e, text)| {
                 h_flex()

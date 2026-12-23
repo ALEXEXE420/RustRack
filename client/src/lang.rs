@@ -171,5 +171,8 @@ mod tests {
         assert_eq!(insert("Delete {}?", &["{0}{}".into()]), "Delete {0}{}?");
         assert_eq!(known("Den Linux-User „Löschen“ gibt es nicht.").unwrap(), "The Linux user “Löschen” does not exist.");
         assert_eq!(known("Das kennt niemand"), None);
+        assert_eq!(known("Dienst x.service neu starten").unwrap(), "Restart service x.service");
+        assert_eq!(known("Prozess sleep (12) beenden (sofort)").unwrap(), "End process sleep (12) (force)");
+        assert_eq!(known("Dienst x speichern (User max): ./start.sh").unwrap(), "Save service x (user max): ./start.sh");
     }
 }

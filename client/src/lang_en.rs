@@ -503,7 +503,7 @@ pub const EN: &[(&str, &str)] = &[
     ("Den Ordner gibt es nicht mehr.", "The folder no longer exists."),
     ("User, Datei oder Dienst", "User, file or service"),
     ("Keine Einträge.", "No entries."),
-    ("Die letzten 250 Aktionen, nur für root sichtbar. Was jemand direkt über SSH oder mit einem anderen SFTP-Programm macht, steht hier nicht.", "The last 250 actions, visible to root only. Anything done directly over SSH or with another SFTP program is not listed here."),
+    ("Die letzten 250 Aktionen, nur für root sichtbar. Dateiaktionen stehen nur darin, wenn jemand RustRack ab 0.6.0 mit Agent benutzt. Was jemand in eine Konsole tippt oder mit einem anderen Programm macht, fehlt.", "The last 250 actions, visible to root only. File actions are listed only if someone uses RustRack 0.6.0 or later with the agent. Anything typed into a console or done with another program is missing."),
     ("Bearbeiten", "Edit"),
     ("Entpacken", "Extract"),
     ("Das Protokoll sieht nur root.", "Only root can see the log."),
