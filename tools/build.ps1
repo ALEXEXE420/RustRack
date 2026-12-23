@@ -7,7 +7,13 @@ Set-Location (Split-Path $PSScriptRoot)
 # Der GPUI-Fork legt genau diese Rust-Version fest; das MSVC-Ziel braucht die Visual Studio Build Tools.
 $tc = '+1.100.0-x86_64-pc-windows-msvc'
 
-cargo $tc build --release -p rustrack-agent --target x86_64-unknown-linux-musl --target aarch64-unknown-linux-musl
+# Sonst stünde der Windows-User aus Pfaden wie C:\Users\...\.cargo in den fertigen Programmen
+$hide = foreach ($target in 'x86_64-pc-windows-msvc', 'x86_64-unknown-linux-musl', 'aarch64-unknown-linux-musl') {
+    '--config'
+    "target.$target.rustflags=['--remap-path-prefix=$env:USERPROFILE=home']"
+}
+
+cargo $tc build @hide --release -p rustrack-agent --target x86_64-unknown-linux-musl --target aarch64-unknown-linux-musl
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
 if ($Dev) {
@@ -21,7 +27,7 @@ if ($Dev) {
     Write-Host 'Fertig: target\debug'
 } else {
     $env:RUSTRACK_EMBED_AGENTS = '1'
-    try { cargo $tc build --release -p rustrack } finally { Remove-Item Env:RUSTRACK_EMBED_AGENTS }
+    try { cargo $tc build @hide --release -p rustrack } finally { Remove-Item Env:RUSTRACK_EMBED_AGENTS }
     if ($LASTEXITCODE) { exit $LASTEXITCODE }
     New-Item -ItemType Directory -Force dist | Out-Null
     Copy-Item 'target\release\rustrack.exe' 'dist\RustRack.exe' -Force
