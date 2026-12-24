@@ -178,6 +178,8 @@ Rückfrage, auch Dateien, die der Account lesen darf.
 
 ## In Rusty-Files
 
+![RustRack auf seiner Seite in Rusty-Files](docs/bilder/rusty-files.png)
+
 RustRack kann als Add-on in [Rusty-Files](https://github.com/gelenmedya/rustyfiles) sitzen: ein Eintrag in der Seitenleiste
 unter „Cloud und Linux“, RustRack rechts im Fenster, und im Rechtsklick-Menü „Auf Server hochladen“ mit den eigenen Servern.
 Nach der Wahl des Servers öffnen sich seine Ordner; hochgeladen wird erst mit „Hierher hochladen“. Rusty-Files braucht dafür
