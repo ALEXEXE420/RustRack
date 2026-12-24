@@ -26,6 +26,13 @@ pub fn shown() -> bool {
     SHOWN.load(Ordering::Relaxed)
 }
 
+/// Rusty-Files nimmt Acryl, wenn das Glas nicht startet; wer ihm folgt, auch.
+static ACRYLIC: AtomicBool = AtomicBool::new(false);
+
+pub fn acrylic_instead() -> bool {
+    ACRYLIC.load(Ordering::Relaxed)
+}
+
 #[derive(Default, PartialEq)]
 enum State {
     #[default]
@@ -105,6 +112,11 @@ impl Glass {
             }
             self.detach();
         }
+        let instead = self.state == State::Failed && look::host().is_some() && look::materials();
+        ACRYLIC.store(instead, Ordering::Relaxed);
+        if instead {
+            return self.dress(WindowBackgroundAppearance::Blurred, window);
+        }
         self.dress(if docked { WindowBackgroundAppearance::Transparent } else { look.window_material() }, window);
     }
 
@@ -167,7 +179,9 @@ impl Glass {
         self.detach();
         self.state = State::Failed;
         if self.main {
-            self.dress(WindowBackgroundAppearance::Opaque, window);
+            let instead = look::host().is_some() && look::materials();
+            ACRYLIC.store(instead, Ordering::Relaxed);
+            self.dress(if instead { WindowBackgroundAppearance::Blurred } else { WindowBackgroundAppearance::Opaque }, window);
         }
     }
 

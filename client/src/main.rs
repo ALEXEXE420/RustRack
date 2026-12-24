@@ -49,6 +49,8 @@ fn main() {
             println!("{}", serde_json::to_string(&dock::names(&all)).unwrap_or_default());
             return;
         }
+        // Rusty-Files entfernt das Add-on
+        "--uninstall" => return assistants::forget_addon(),
         // Die vorige Fassung beendet sich gerade erst
         update::RESTART => {}
         _ if dock::running(!docked) => return,

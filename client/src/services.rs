@@ -5,7 +5,7 @@ use crate::tf;
 use crate::connect::quote;
 use crate::format;
 use crate::link::Link;
-use crate::theme::Palette;
+use crate::theme::{Palette, pt};
 use crate::widgets::{Kind, ask, button, field, icon_button, label_switch, log_box, notice, switch, title};
 use gpui_kit::assets::IconName as L;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -340,8 +340,8 @@ impl Services {
             .gap(px(8.))
             .cursor_pointer()
             .child(Icon::new(icon).size(px(14.)).text_color(p.text_secondary))
-            .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).child(format!("{name} ({count})")))
-            .child(div().flex_1().min_w_0().truncate().text_size(px(11.5)).text_color(p.text_tertiary).child(hint))
+            .child(div().text_size(pt(13.)).font_weight(FontWeight::SEMIBOLD).child(format!("{name} ({count})")))
+            .child(div().flex_1().min_w_0().truncate().text_size(pt(11.5)).text_color(p.text_tertiary).child(hint))
             .on_click(cx.listener(move |this, _, _, cx| {
                 if !this.closed.remove(&g) {
                     this.closed.insert(g);
@@ -381,7 +381,7 @@ impl Services {
                 .flex_shrink_0()
                 .w(px(168.))
                 .justify_end()
-                .when(busy, |d| d.child(div().text_size(px(12.)).text_color(p.text_tertiary).child("…")))
+                .when(busy, |d| d.child(div().text_size(pt(12.)).text_color(p.text_tertiary).child("…")))
                 .when(!busy && may, |d| {
                     if s.running() {
                         d.child(icon_button(("restart", i), L::RotateCw, p).on_click(click(Action::Restart)))
@@ -432,16 +432,16 @@ impl Services {
                         v_flex()
                             .flex_1()
                             .min_w_0()
-                            .child(div().truncate().text_size(px(13.5)).child(SharedString::from(s.label().to_string())))
+                            .child(div().truncate().text_size(pt(13.5)).child(SharedString::from(s.label().to_string())))
                             .when(!s.description.is_empty(), |d| {
-                                d.child(div().truncate().text_size(px(11.5)).text_color(p.text_tertiary).child(SharedString::from(s.description.clone())))
+                                d.child(div().truncate().text_size(pt(11.5)).text_color(p.text_tertiary).child(SharedString::from(s.description.clone())))
                             }),
                     )
                     .when(s.own(), |d| {
-                        d.child(div().px(px(8.)).py(px(1.)).rounded_full().bg(p.accent.opacity(0.16)).text_size(px(11.)).text_color(p.accent).child("RustRack"))
+                        d.child(div().px(px(8.)).py(px(1.)).rounded_full().bg(p.accent.opacity(0.16)).text_size(pt(11.)).text_color(p.accent).child("RustRack"))
                     })
-                    .child(div().w(px(72.)).flex_shrink_0().text_right().text_size(px(12.)).text_color(p.text_secondary).child(SharedString::from(mem)))
-                    .child(div().w(px(66.)).flex_shrink_0().text_size(px(12.)).text_color(p.text_secondary).child(state))
+                    .child(div().w(px(72.)).flex_shrink_0().text_right().text_size(pt(12.)).text_color(p.text_secondary).child(SharedString::from(mem)))
+                    .child(div().w(px(66.)).flex_shrink_0().text_size(pt(12.)).text_color(p.text_secondary).child(state))
                     .child(div().w(px(90.)).flex_shrink_0().flex().justify_center().map(|d| {
                         if s.can_toggle() {
                             let next = if s.enabled() { Action::Disable } else { Action::Enable };
@@ -451,7 +451,7 @@ impl Services {
                                     .when(toggle, |d| d.on_click(click(next))),
                             )
                         } else {
-                            d.child(div().text_size(px(11.5)).text_color(p.text_tertiary).child(SharedString::from(fixed_state(&s.file_state).to_string())))
+                            d.child(div().text_size(pt(11.5)).text_color(p.text_tertiary).child(SharedString::from(fixed_state(&s.file_state).to_string())))
                         }
                     }))
                     .child(controls)
@@ -589,7 +589,7 @@ impl Render for Services {
                     h_flex()
                         .flex_wrap()
                         .gap(px(8.))
-                        .child(div().text_size(px(12.)).text_color(p.text_secondary).child(t("Mit sudo freigegeben")))
+                        .child(div().text_size(pt(12.)).text_color(p.text_secondary).child(t("Mit sudo freigegeben")))
                         .children(scripts),
                 )
             })
@@ -605,7 +605,7 @@ impl Render for Services {
                             .flex_shrink_0()
                             .px(px(10.))
                             .gap(px(12.))
-                            .text_size(px(12.))
+                            .text_size(pt(12.))
                             .text_color(p.text_secondary)
                             .border_b_1()
                             .border_color(p.border)

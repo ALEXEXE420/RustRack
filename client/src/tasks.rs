@@ -5,7 +5,7 @@ use crate::tf;
 use crate::format;
 use crate::link::Link;
 use crate::rows::{self, Key, Row, Sort};
-use crate::theme::Palette;
+use crate::theme::{Palette, pt};
 use crate::widgets::{Kind, ask, button, notice, switch};
 use gpui_kit::assets::IconName as L;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -188,13 +188,13 @@ impl Tasks {
             .bg(p.tile_bg)
             .border_1()
             .border_color(p.border)
-            .child(h_flex().gap(px(6.)).text_size(px(12.)).text_color(p.text_secondary).child(Icon::new(icon).size(px(14.))).child(title))
+            .child(h_flex().gap(px(6.)).text_size(pt(12.)).text_color(p.text_secondary).child(Icon::new(icon).size(px(14.))).child(title))
             .child(
                 h_flex()
                     .items_baseline()
                     .gap(px(8.))
-                    .child(div().flex_shrink_0().text_size(px(19.)).font_weight(FontWeight::SEMIBOLD).child(SharedString::from(value)))
-                    .child(div().min_w_0().truncate().text_size(px(11.5)).text_color(p.text_tertiary).child(SharedString::from(detail))),
+                    .child(div().flex_shrink_0().text_size(pt(19.)).font_weight(FontWeight::SEMIBOLD).child(SharedString::from(value)))
+                    .child(div().min_w_0().truncate().text_size(pt(11.5)).text_color(p.text_tertiary).child(SharedString::from(detail))),
             )
             .child(bottom)
     }
@@ -213,7 +213,7 @@ impl Tasks {
         let bottom = h_flex()
             .h(px(12.))
             .gap(px(6.))
-            .text_size(px(11.5))
+            .text_size(pt(11.5))
             .text_color(p.text_tertiary)
             .child(div().size(px(7.)).rounded_full().bg(color))
             .child(text);
@@ -255,7 +255,7 @@ impl Tasks {
         let ping = h_flex()
             .h(px(12.))
             .gap(px(6.))
-            .text_size(px(11.5))
+            .text_size(pt(11.5))
             .text_color(p.text_tertiary)
             .child(div().size(px(7.)).rounded_full().bg(color))
             .child(SharedString::from(text));
@@ -302,7 +302,7 @@ impl Tasks {
 
     fn header(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
         let name = self.header_cell(Sort::Name, "Name", p, cx).flex_1().min_w_0().pl(px(30.));
-        let mut h = h_flex().h(px(30.)).flex_shrink_0().px(px(8.)).text_size(px(12.)).border_b_1().border_color(p.border).child(name);
+        let mut h = h_flex().h(px(30.)).flex_shrink_0().px(px(8.)).text_size(pt(12.)).border_b_1().border_color(p.border).child(name);
         for (sort, label, w) in COLS {
             h = h.child(self.header_cell(sort, label, p, cx).w(px(w)).flex_shrink_0().when(sort != Sort::User, |d| d.justify_end()));
         }
@@ -337,7 +337,7 @@ impl Tasks {
                     .w_full()
                     .rounded(px(8.))
                     .overflow_hidden()
-                    .text_size(px(13.))
+                    .text_size(pt(13.))
                     .when(selected, |d| d.bg(p.selection))
                     .when(!selected, |d| d.hover(move |s| s.bg(hover)))
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -357,7 +357,7 @@ impl Tasks {
                                     .min_w_0()
                                     .truncate()
                                     .pl(px(6.))
-                                    .text_size(px(11.5))
+                                    .text_size(pt(11.5))
                                     .text_color(p.text_tertiary)
                                     .child(SharedString::from(r.command.clone())),
                             ),
@@ -425,7 +425,7 @@ impl Render for Tasks {
                 this.group = !this.group;
                 this.rebuild(cx);
             })))
-            .child(div().text_size(px(13.)).child(t("Gruppieren")))
+            .child(div().text_size(pt(13.)).child(t("Gruppieren")))
             .child(div().flex_1())
             .when(may_end, |d| d.child(
                 button("end", Some(L::X), t("Task beenden"), Kind::Plain, can_end, &p)
@@ -489,7 +489,7 @@ impl Render for Tasks {
             .children(question)
             .children(error)
             .child(v_flex().flex_1().min_h_0().child(header).child(table))
-            .child(div().h(px(28.)).flex_shrink_0().text_size(px(12.)).text_color(p.text_tertiary).child(SharedString::from(footer)))
+            .child(div().h(px(28.)).flex_shrink_0().text_size(pt(12.)).text_color(p.text_tertiary).child(SharedString::from(footer)))
     }
 }
 

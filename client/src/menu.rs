@@ -1,9 +1,10 @@
 //! Pop-up-Menüs in einem eigenen kleinen Fenster: Nur so bekommen sie ein eigenes Material (Mica, Acryl, HyperGlass) und dürfen über
 //! den Rand des Hauptfensters ragen. Aufbau nach den Menüs von rustyfiles (MIT, Özer Güzel).
 
+use crate::dock;
 use crate::glass::{self, Glass};
 use crate::look;
-use crate::theme::Palette;
+use crate::theme::{Palette, pt};
 use gpui_kit::assets::IconName as L;
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -63,7 +64,7 @@ pub fn open(id: &'static str, items: Vec<Item>, width: f32, at: Point<Pixels>, o
     let height = items.iter().map(|i| if matches!(i, Item::Line) { LINE } else { ROW }).sum::<f32>() + 2. * PAD;
     let area = owner.display(cx).map_or_else(|| owner.bounds(), |d| d.bounds());
     let bounds = place(owner.bounds().origin + at, size(px(width), px(height.min(f32::from(area.size.height) - 16.))), area);
-    let (liquid, material) = look::get().menu_material(glass::shown());
+    let (liquid, material) = look::get().menu_material(glass::shown() || dock::docked() && look::get().wants_glass());
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         display_id: owner.display(cx).map(|d| d.id()),
@@ -181,7 +182,7 @@ impl Render for Menu {
                 .gap(px(10.))
                 .rounded(px(6.))
                 .cursor_pointer()
-                .text_size(px(13.))
+                .text_size(pt(13.))
                 .when(*danger, |d| d.text_color(p.danger))
                 .when(self.at == Some(i), |d| d.bg(p.selection))
                 .on_mouse_move(cx.listener(move |this, _, _, cx| {
@@ -250,7 +251,7 @@ pub fn dropdown<T: Copy + PartialEq + 'static>(
         .border_color(p.border)
         .cursor_pointer()
         .tab_index(0)
-        .text_size(px(13.))
+        .text_size(pt(13.))
         .hover(move |s| s.bg(hover))
         .active(move |s| s.bg(pressed))
         .child(canvas(move |b, _, _| probe.set(b), |_, _, _, _| {}).absolute().top_0().left_0().size_full())

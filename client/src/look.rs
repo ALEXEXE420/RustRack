@@ -2,11 +2,15 @@
 //! oder kaputter Wert wird zur Vorgabe, die anderen bleiben. Auswahl und Werte folgen rustyfiles (MIT, Özer Güzel).
 
 use crate::lang::{self, Lang};
+use crate::theme::Palette;
 use gpui_kit::WindowBackgroundAppearance;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use std::sync::RwLock;
+use serde_json::Value;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::SystemTime;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -68,19 +72,114 @@ const DEFAULT: Look = Look {
 };
 
 static LOOK: RwLock<Look> = RwLock::new(DEFAULT);
-/// Das Aussehen von Rusty-Files, solange RustRack dort eingebettet ist. In die Datei kommt es nie.
-static HOST: RwLock<Option<Look>> = RwLock::new(None);
-/// Geändert, aber noch nicht in der Datei
-static UNSAVED: AtomicBool = AtomicBool::new(false);
+/// Das Aussehen von Rusty-Files, solange RustRack ihm folgt. In die eigene Datei kommt es nie.
+static HOST: RwLock<Option<Arc<Host>>> = RwLock::new(None);
+/// `look.json` von Rusty-Files und ihr Stand beim letzten Lesen
+static FILE: Mutex<Option<(PathBuf, Option<Stamp>)>> = Mutex::new(None);
 
-impl<'de> Deserialize<'de> for Look {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Look, D::Error> {
-        Ok(Look::read(&serde_json::Value::deserialize(d)?))
+type Stamp = (SystemTime, u64);
+
+/// Was `look.json` sagt (beschrieben in docs/addons.md von rustyfiles)
+pub struct Host {
+    look: Look,
+    pub palette: Palette,
+    pub font: Option<String>,
+    /// Textgröße, 1 = üblich
+    pub text: f32,
+}
+
+impl Host {
+    fn parse(text: &[u8]) -> Option<Host> {
+        let v: Value = serde_json::from_slice(text).ok()?;
+        // Eine höhere Nummer heißt: Etwas bedeutet nicht mehr dasselbe
+        if v["version"] != 1 {
+            return None;
+        }
+        let mode = match v["theme"].as_str()? {
+            "light" => Mode::Light,
+            "black" => Mode::Black,
+            _ => Mode::Dark,
+        };
+        let mut glass = GLASS_DEFAULT;
+        for (value, name) in glass.iter_mut().zip(["frost", "tint", "refraction", "saturation", "surface"]) {
+            *value = v["glass"][name].as_u64().map_or(*value, |n| n.min(100) as u8);
+        }
+        let german = v["language"].as_str().is_some_and(|l| l == "de" || l.starts_with("de-"));
+        Some(Host {
+            look: Look {
+                mode,
+                material: Material::deserialize(&v["material"]).unwrap_or(Material::Solid),
+                glass,
+                lang: if german { Lang::German } else { Lang::English },
+                ..DEFAULT
+            },
+            palette: Palette::of(mode != Mode::Light, mode == Mode::Black).with(&v["colors"]),
+            font: v["font"].as_str().filter(|f| !f.is_empty()).map(String::from),
+            text: v["text_percent"].as_f64().map_or(1.0, |p| p.clamp(50.0, 200.0) as f32 / 100.0),
+        })
     }
 }
 
+/// Als Add-on liegt die Datei neben den Ordnern der Add-ons; Rusty-Files nennt sie beim Start auch selbst.
+fn addon_file() -> Option<PathBuf> {
+    let named = std::env::var_os("RUSTYFILES_LOOK").filter(|v| !v.is_empty()).map(PathBuf::from);
+    named.or_else(|| Some(crate::update::addon_dir()?.parent()?.join("look.json")))
+}
+
+/// Folgt der Datei `file`, ohne sie der des Add-ons. Gibt es keine, gilt das eigene Aussehen.
+pub fn follow(file: Option<PathBuf>) {
+    let file = file.or_else(addon_file);
+    {
+        let mut now = FILE.lock().unwrap();
+        if now.as_ref().map(|f| &f.0) == file.as_ref() && now.is_some() {
+            drop(now);
+            poll();
+            return;
+        }
+        *now = file.map(|f| (f, None));
+        *HOST.write().unwrap() = None;
+    }
+    if !poll() {
+        apply(&get());
+    }
+}
+
+/// Liest die Datei neu, wenn sie sich geändert hat; `true`, wenn jetzt etwas anderes gilt. Blockiert kurz.
+pub fn poll() -> bool {
+    let mut now = FILE.lock().unwrap();
+    let Some((file, seen)) = now.as_mut() else { return false };
+    let stamp = std::fs::metadata(&*file).ok().and_then(|m| Some((m.modified().ok()?, m.len())));
+    if stamp.is_none() || stamp == *seen {
+        return false;
+    }
+    let Some(host) = std::fs::read(&*file).ok().and_then(|t| Host::parse(&t)) else { return false };
+    *seen = stamp;
+    *HOST.write().unwrap() = Some(Arc::new(host));
+    apply(&get());
+    true
+}
+
+/// Das Aussehen von Rusty-Files, solange RustRack ihm folgt
+pub fn host() -> Option<Arc<Host>> {
+    HOST.read().unwrap().clone()
+}
+/// Geändert, aber noch nicht in der Datei
+static UNSAVED: AtomicBool = AtomicBool::new(false);
+
 fn parse(text: &[u8]) -> Look {
-    Look::read(&serde_json::from_slice(text).unwrap_or_default())
+    fn get<T: DeserializeOwned>(v: &Value, key: &str, default: T) -> T {
+        v.get(key).and_then(|v| T::deserialize(v).ok()).unwrap_or(default)
+    }
+    let v: Value = serde_json::from_slice(text).unwrap_or_default();
+    Look {
+        mode: get(&v, "mode", DEFAULT.mode),
+        material: get(&v, "material", DEFAULT.material),
+        menu: get(&v, "menu", DEFAULT.menu),
+        glass: get(&v, "glass", DEFAULT.glass).map(|n: u8| n.min(100)),
+        flat_maximized: get(&v, "flat_maximized", DEFAULT.flat_maximized),
+        freeze_behind: get(&v, "freeze_behind", DEFAULT.freeze_behind),
+        lang: get(&v, "lang", DEFAULT.lang),
+    }
 }
 
 /// Einmal beim Start
@@ -88,22 +187,16 @@ pub fn load() {
     let text = crate::store::dir().ok().and_then(|d| std::fs::read(d.join("look.json")).ok()).unwrap_or_default();
     let l = parse(&text);
     *LOOK.write().unwrap() = l;
-    apply(&l);
+    follow(None);
 }
 
 /// Was gerade gilt
 pub fn get() -> Look {
-    HOST.read().unwrap().unwrap_or_else(own)
+    host().map_or_else(own, |h| h.look)
 }
 
 fn own() -> Look {
     *LOOK.read().unwrap()
-}
-
-/// Eingebettet gilt das Aussehen von Rusty-Files, mit `None` wieder das eigene.
-pub fn set_host(l: Option<Look>) {
-    *HOST.write().unwrap() = l;
-    apply(&get());
 }
 
 /// Gilt sofort; in die Datei kommt es mit [`save`].
@@ -165,21 +258,6 @@ pub fn materials() -> bool {
 }
 
 impl Look {
-    fn read(v: &serde_json::Value) -> Look {
-        fn get<T: DeserializeOwned>(v: &serde_json::Value, key: &str, default: T) -> T {
-            v.get(key).and_then(|v| T::deserialize(v).ok()).unwrap_or(default)
-        }
-        Look {
-            mode: get(v, "mode", DEFAULT.mode),
-            material: get(v, "material", DEFAULT.material),
-            menu: get(v, "menu", DEFAULT.menu),
-            glass: get(v, "glass", DEFAULT.glass).map(|n: u8| n.min(100)),
-            flat_maximized: get(v, "flat_maximized", DEFAULT.flat_maximized),
-            freeze_behind: get(v, "freeze_behind", DEFAULT.freeze_behind),
-            lang: get(v, "lang", DEFAULT.lang),
-        }
-    }
-
     pub fn wants_glass(&self) -> bool {
         cfg!(windows) && self.material == Material::Glass && self.mode != Mode::Black
     }
@@ -221,6 +299,19 @@ mod tests {
         assert_eq!((l.mode, l.material, l.glass, l.lang), (Mode::Black, Material::Glass, [1, 2, 3, 4, 100], Lang::English));
         assert_eq!(parse(b"kaputt"), DEFAULT);
         assert_eq!(parse(&serde_json::to_vec(&l).unwrap()), l);
+    }
+
+    #[test]
+    fn the_look_of_rusty_files_is_read() {
+        let text = br##"{"version":1,"theme":"light","language":"de-DE","font":"Arial","text_percent":125,"material":"mica_alt","glass":null,
+            "neu":1,"colors":{"window":"#20202066","accent":"#29F7FF","text":"kaputt","card":"#FFFFFF80"}}"##;
+        let h = Host::parse(text).unwrap();
+        assert_eq!((h.look.mode, h.look.material, h.look.lang, h.look.glass), (Mode::Light, Material::MicaAlt, Lang::German, GLASS_DEFAULT));
+        assert_eq!((h.font.as_deref(), h.text), (Some("Arial"), 1.25));
+        let own = Palette::of(false, false);
+        assert_eq!((h.palette.accent, h.palette.text, h.palette.card_bg.a), (gpui_kit::rgb(0x29F7FF).into(), own.text, 1.0));
+        assert!((h.palette.window_bg.a - 0.4).abs() < 0.01);
+        assert!(Host::parse(br#"{"version":2,"theme":"dark"}"#).is_none() && Host::parse(b"{\"vers").is_none());
     }
 
     #[test]

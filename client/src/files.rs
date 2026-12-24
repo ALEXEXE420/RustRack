@@ -9,7 +9,7 @@ use crate::menu::{self, Item};
 use crate::remote::{self, Disk};
 use crate::sftp::{self, Entry, Progress, join, parent};
 use rustrack_shared::protocol::FileAction;
-use crate::theme::Palette;
+use crate::theme::{Palette, pt};
 use crate::widgets::{Kind, button, icon_button, notice};
 use gpui_kit::assets::IconName as L;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -72,7 +72,7 @@ impl Render for DragLabel {
             .rounded_full()
             .bg(p.accent)
             .text_color(p.accent_text)
-            .text_size(px(12.5))
+            .text_size(pt(12.5))
             .shadow_lg()
             .child(Icon::new(L::Files).size(px(14.)))
             .child(self.0.clone())
@@ -702,7 +702,7 @@ impl Files {
                 let is_cut = cut.contains(&&path);
                 // Versteckte Einträge blasser; Ausgeschnittenes ist es schon als ganze Zeile
                 let dim = if e.name.starts_with('.') && !is_cut { 0.5 } else { 1. };
-                let cell = |t: String, w: f32| div().w(px(w)).flex_shrink_0().text_size(px(12.)).text_color(p.text_secondary.opacity(dim)).child(SharedString::from(t));
+                let cell = |t: String, w: f32| div().w(px(w)).flex_shrink_0().text_size(pt(12.)).text_color(p.text_secondary.opacity(dim)).child(SharedString::from(t));
                 // Gezogen wird die ganze Auswahl, wenn die Zeile dazugehört, sonst nur sie
                 let dragged = if selected { selected_paths.clone() } else { vec![path.clone()] };
                 let label: SharedString = match dragged.as_slice() {
@@ -722,7 +722,7 @@ impl Files {
                         .when(selected, |d| d.bg(p.selection))
                         .when(!selected, |d| d.hover(move |s| s.bg(hover)))
                         .child(Icon::new(icon).size(px(16.)).text_color(if e.dir { p.accent } else { p.text_tertiary }.opacity(dim)))
-                        .child(div().flex_1().min_w_0().truncate().text_size(px(13.)).text_color(p.text.opacity(dim)).child(SharedString::from(e.name.clone())))
+                        .child(div().flex_1().min_w_0().truncate().text_size(pt(13.)).text_color(p.text.opacity(dim)).child(SharedString::from(e.name.clone())))
                         .when(e.link, |d| d.child(Icon::new(L::Link).size(px(12.)).text_color(p.text_tertiary.opacity(dim))))
                         .child(cell(if e.dir { String::new() } else { format::bytes(e.size) }, 90.).text_right())
                         .child(cell(format::time(e.mtime), 130.))
@@ -800,7 +800,7 @@ impl Files {
                     .flex_1()
                     .min_w_0()
                     .gap(px(6.))
-                    .child(h_flex().gap(px(10.)).text_size(px(12.5)).child(div().flex_1().min_w_0().truncate().child(SharedString::from(file))).child(
+                    .child(h_flex().gap(px(10.)).text_size(pt(12.5)).child(div().flex_1().min_w_0().truncate().child(SharedString::from(file))).child(
                         div().flex_shrink_0().text_color(p.text_secondary).child(SharedString::from(state)),
                     ))
                     .child(div().h(px(4.)).w_full().rounded_full().bg(p.text.opacity(0.1)).child(div().h_full().rounded_full().bg(p.accent).w(relative(share)))),
@@ -840,14 +840,14 @@ impl Files {
             .cursor_pointer()
             .hover(move |s| s.bg(hover))
             .child(Icon::new(L::HardDrive).size(px(16.)).text_color(p.accent))
-            .child(div().flex_shrink_0().text_size(px(12.5)).font_weight(FontWeight::SEMIBOLD).child(t("Speicher")))
+            .child(div().flex_shrink_0().text_size(pt(12.5)).font_weight(FontWeight::SEMIBOLD).child(t("Speicher")))
             .child(div().w(px(180.)).flex_shrink_0().child(bar(share)))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(12.))
+                    .text_size(pt(12.))
                     .text_color(p.text_secondary)
                     .child(SharedString::from(tf!("{} frei von {} · {}", format::bytes(free), format::bytes(size), count))),
             )
@@ -876,10 +876,10 @@ impl Files {
                         .flex_1()
                         .min_w_0()
                         .gap(px(4.))
-                        .child(div().truncate().text_size(px(13.)).child(SharedString::from(d.label())))
+                        .child(div().truncate().text_size(pt(13.)).child(SharedString::from(d.label())))
                         .child(bar(s))
-                        .child(div().truncate().text_size(px(11.5)).text_color(p.text_secondary).child(SharedString::from(tf!("{} frei von {}", format::bytes(d.free), format::bytes(d.size)))))
-                        .child(div().truncate().text_size(px(11.)).text_color(p.text_tertiary).child(SharedString::from(format!("{} · {}", d.source, d.kind)))),
+                        .child(div().truncate().text_size(pt(11.5)).text_color(p.text_secondary).child(SharedString::from(tf!("{} frei von {}", format::bytes(d.free), format::bytes(d.size)))))
+                        .child(div().truncate().text_size(pt(11.)).text_color(p.text_tertiary).child(SharedString::from(format!("{} · {}", d.source, d.kind)))),
                 )
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.disks_open = false;
@@ -1014,9 +1014,9 @@ impl Files {
                         }
                     }))
                     .child(h_flex().gap(px(10.)).child(Icon::new(L::FolderInput).size(px(20.)).text_color(p.accent)).child(crate::widgets::title(t("Verschieben"))))
-                    .child(div().text_size(px(13.)).text_color(p.text_secondary).child(SharedString::from(tf!("{} verschieben nach:", what))))
+                    .child(div().text_size(pt(13.)).text_color(p.text_secondary).child(SharedString::from(tf!("{} verschieben nach:", what))))
                     .child(Input::new(&m.input))
-                    .child(div().text_size(px(12.)).text_color(p.text_tertiary).child(t("Ganzer Pfad wie /home/alex/server, oder ein Ordner ab dem offenen Ordner. ~ ist dein Home-Ordner.")))
+                    .child(div().text_size(pt(12.)).text_color(p.text_tertiary).child(t("Ganzer Pfad wie /home/alex/server, oder ein Ordner ab dem offenen Ordner. ~ ist dein Home-Ordner.")))
                     .children(m.error.clone().map(|e| notice(L::TriangleAlert, p.danger, tr(&e), p)))
                     .child(
                         h_flex()
@@ -1073,7 +1073,7 @@ impl Render for Files {
         let actions = h_flex()
             .h(px(32.))
             .gap(px(8.))
-            .child(div().flex_1().min_w_0().truncate().text_size(px(12.)).text_color(if self.busy.is_some() { p.accent } else { p.text_tertiary }).child(SharedString::from(status)))
+            .child(div().flex_1().min_w_0().truncate().text_size(pt(12.)).text_color(if self.busy.is_some() { p.accent } else { p.text_tertiary }).child(SharedString::from(status)))
             .when_some(program, |d, (file, executable)| {
                 d.child(button("autostart", Some(L::Cog), t("Zum Autostart"), Kind::Plain, true, &p).on_click(cx.listener(move |this, _, _, cx| {
                     cx.emit(ToAutostart { dir: this.path.clone(), file: file.clone(), executable });

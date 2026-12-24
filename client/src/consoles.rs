@@ -4,7 +4,7 @@ use crate::lang::{t, tr};
 use crate::tf;
 use crate::link::Link;
 use crate::terminal::{Source, Terminal};
-use crate::theme::Palette;
+use crate::theme::{Palette, pt};
 use crate::widgets::{Kind, ask, button, notice};
 use gpui_kit::assets::IconName as L;
 use gpui_kit::component::{Icon, h_flex, v_flex};
@@ -267,7 +267,7 @@ impl Render for Consoles {
                     .border_color(if on { p.border } else { transparent_black() })
                     .cursor_pointer()
                     .tab_index(0)
-                    .text_size(px(12.5))
+                    .text_size(pt(12.5))
                     .when(on, |d| d.bg(p.tile_bg))
                     .when(!on, |d| d.text_color(p.text_secondary).hover(move |s| s.bg(hover)))
                     .map(|d| match (dot, shell) {
@@ -300,7 +300,7 @@ impl Render for Consoles {
             Tab::Service(a) => self.services.iter().find(|s| s.unit == *a && !s.running()).map(|s| s.unit.clone()),
             _ => None,
         };
-        let hint = |t: &'static str| div().text_size(px(12.)).text_color(p.text_tertiary).child(t);
+        let hint = |t: &'static str| div().text_size(pt(12.)).text_color(p.text_tertiary).child(t);
         let show_hint = self.loaded && self.services.is_empty() && has_services(&self.link);
         v_flex()
             .size_full()
@@ -331,7 +331,7 @@ impl Render for Consoles {
                     .px(px(18.))
                     .pb(px(12.))
                     .gap(px(12.))
-                    .child(div().flex_1().text_size(px(13.)).text_color(p.text_secondary).child(t("Dieser Server läuft gerade nicht.")))
+                    .child(div().flex_1().text_size(pt(13.)).text_color(p.text_secondary).child(t("Dieser Server läuft gerade nicht.")))
                     .child(button("start", Some(L::Play), label, Kind::Primary, !self.starting, &p).when(!self.starting, |d| {
                         d.on_click(cx.listener(move |this, _, window, cx| this.start(unit.clone(), window, cx)))
                     }))

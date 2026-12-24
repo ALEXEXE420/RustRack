@@ -137,6 +137,21 @@ pub fn follow_addon() {
     }
 }
 
+/// Vor dem Entfernen als Add-on: nimmt heraus, was auf dieses Programm oder eine frühere Version davon zeigt. Server-Liste und
+/// Passwörter bleiben, die gehören auch einem RustRack ohne Rusty-Files.
+pub fn forget_addon() {
+    let Some(dir) = crate::update::addon_dir() else { return };
+    for a in find().0.into_iter().filter(|a| matches!(a.state, State::On | State::Stale)) {
+        let entry = read(&a.file).ok().flatten().and_then(|text| command_in(&text, a.style));
+        if entry.is_some_and(|e| within(&e, &dir)) {
+            match a.set(false) {
+                Ok(()) => drop(std::fs::remove_file(with_end(&dunce(&a.file), ".rustrack-sicherung"))),
+                Err(e) => eprintln!("{}: {e:#}", a.name),
+            }
+        }
+    }
+}
+
 /// Das eingetragene Programm
 fn command_in(text: &str, style: Style) -> Option<String> {
     match style {
@@ -147,7 +162,11 @@ fn command_in(text: &str, style: Style) -> Option<String> {
 
 /// `…\rustrack\0.8.0\rustrack.exe` neben `…\rustrack\0.8.1\rustrack.exe`
 fn earlier_version(old: &str, new: &str, dir: &Path) -> bool {
-    old != new && Path::new(old).parent().and_then(Path::parent) == Some(dir)
+    old != new && within(old, dir)
+}
+
+fn within(exe: &str, dir: &Path) -> bool {
+    Path::new(exe).parent().and_then(Path::parent) == Some(dir)
 }
 
 /// Eintrag für Programme, die RustRack nicht kennt

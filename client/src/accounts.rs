@@ -4,7 +4,7 @@ use crate::lang::{english, t, tr};
 use crate::update::newer;
 use crate::format;
 use crate::link::Link;
-use crate::theme::Palette;
+use crate::theme::{Palette, pt};
 use crate::widgets::{Kind, ask, button, card, field, icon_button, label_switch, notice, pill, title};
 use gpui_kit::assets::IconName as L;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -288,8 +288,8 @@ impl Accounts {
                 .cursor_pointer()
                 .hover(move |s| s.bg(hover))
                 .child(Icon::new(if a.locked { L::Lock } else { L::User }).size(px(18.)).text_color(if a.locked { p.danger } else { p.accent }))
-                .child(div().flex_1().min_w_0().truncate().text_size(px(14.)).child(SharedString::from(name)))
-                .child(div().text_size(px(12.5)).text_color(p.text_secondary).child(if a.locked { t("gesperrt") } else { t(a.role.label()) }))
+                .child(div().flex_1().min_w_0().truncate().text_size(pt(14.)).child(SharedString::from(name)))
+                .child(div().text_size(pt(12.5)).text_color(p.text_secondary).child(if a.locked { t("gesperrt") } else { t(a.role.label()) }))
                 .child(Icon::new(L::ChevronRight).size(px(15.)).text_color(p.text_tertiary))
                 .on_click(cx.listener(move |this, _, window, cx| this.open(Some(account.clone()), window, cx)))
         });
@@ -299,7 +299,7 @@ impl Accounts {
                 h_flex()
                     .pb(px(6.))
                     .gap(px(8.))
-                    .child(div().flex_1().text_size(px(12.5)).text_color(p.text_secondary).child(t("Jeder Account ist ein Linux-User auf diesem Server.")))
+                    .child(div().flex_1().text_size(pt(12.5)).text_color(p.text_secondary).child(t("Jeder Account ist ein Linux-User auf diesem Server.")))
                     .when(self.is_root(), |d| {
                         d.child(
                             button("audit", Some(L::ScrollText), t("Protokoll"), Kind::Plain, true, p)
@@ -333,7 +333,7 @@ impl Accounts {
                 .child(notice(L::Lock, p.accent, t("Dieser Account ist Admin. Ändern, sperren oder löschen kann ihn nur root."), p))
                 .child(h_flex().child(self.back(t("Zurück"), p, cx)));
         }
-        let small = |t: &'static str| div().text_size(px(12.)).text_color(p.text_secondary).child(t);
+        let small = |t: &'static str| div().text_size(pt(12.)).text_color(p.text_secondary).child(t);
         let roles = Role::ALL.into_iter().filter(|r| root || me || *r != Role::Admin).enumerate().map(|(i, r)| {
             pill(("role", i), t(r.label()), a.role == r, p).when(!me, |d| {
                 d.on_click(cx.listener(move |this, _, _, cx| {
@@ -390,9 +390,9 @@ impl Accounts {
                 .gap(px(10.))
                 .rounded(px(10.))
                 .bg(p.hover)
-                .text_size(px(13.))
+                .text_size(pt(13.))
                 .child(div().min_w_0().truncate().child(SharedString::from(text)))
-                .child(div().flex_1().min_w_0().truncate().text_size(px(12.)).text_color(p.text_tertiary).child(SharedString::from(detail)))
+                .child(div().flex_1().min_w_0().truncate().text_size(pt(12.)).text_color(p.text_tertiary).child(SharedString::from(detail)))
                 .child(icon_button(id, L::X, p))
         };
         let folders = r.folders.iter().enumerate().map(|(i, x)| {
@@ -528,7 +528,7 @@ impl Accounts {
                     .on_click(cx.listener(|this, _, window, cx| this.load_audit(window, cx))),
             )
             .child(self.back(t("Zurück"), p, cx));
-        let small = |text: &'static str| div().text_size(px(12.5)).text_color(p.text_secondary).child(text);
+        let small = |text: &'static str| div().text_size(pt(12.5)).text_color(p.text_secondary).child(text);
         let recording = match &self.audit.recording {
             _ if !self.records() => small(t("Die letzten 250 Aktionen in RustRack, nur für root sichtbar. Was jemand mit einem anderen Programm macht (PuTTY, FileZilla …), zeichnet erst ein Agent ab 0.7.0 auf.")),
             None => div(),
@@ -565,14 +565,14 @@ impl Accounts {
         });
         let via = |v: &str| v.split(" · ").map(tr).collect::<Vec<_>>().join(" · ");
         v_flex().gap(px(10.)).child(head).child(recording).children(kinds).child(
-            v_flex().children(rows.is_empty().then(|| div().py(px(12.)).text_size(px(12.5)).text_color(p.text_tertiary).child(t("Keine Einträge.")))).children(rows.into_iter().map(|e| {
+            v_flex().children(rows.is_empty().then(|| div().py(px(12.)).text_size(pt(12.5)).text_color(p.text_tertiary).child(t("Keine Einträge.")))).children(rows.into_iter().map(|e| {
                 h_flex()
                     .items_start()
                     .gap(px(12.))
                     .py(px(6.))
                     .border_b_1()
                     .border_color(p.border)
-                    .text_size(px(12.5))
+                    .text_size(pt(12.5))
                     .child(div().w(px(130.)).flex_shrink_0().text_color(p.text_tertiary).child(SharedString::from(format::time(e.time as i64))))
                     .child(div().w(px(90.)).flex_shrink_0().truncate().child(SharedString::from(e.user.clone())))
                     .child(

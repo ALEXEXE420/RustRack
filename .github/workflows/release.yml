@@ -1,0 +1,79 @@
+# Jeder Push auf main wird getestet. Ein Tag vX.Y.Z wird hier auch gebaut: Die Zips für den Add-on-Store von Rusty-Files kommen
+# immer von hier, nie von einem PC. Unterschrieben wird danach mit tools/release.ps1, der Schlüssel dafür liegt nicht auf GitHub.
+name: build
+
+on:
+  push:
+    branches: [main, "ci/**"]
+    tags: ["v*.*.*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  RUSTUP_TOOLCHAIN: 1.100.0-x86_64-pc-windows-msvc
+  CARGO_TERM_COLOR: never
+
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal
+      - run: cargo test --locked -p rustrack-shared -p rustrack
+
+  package:
+    if: github.event_name != 'pull_request'
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x64, target: x86_64-pc-windows-msvc }
+          - { arch: arm64, target: aarch64-pc-windows-msvc }
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --target ${{ matrix.target }} --target x86_64-unknown-linux-musl --target aarch64-unknown-linux-musl
+      - name: The tag is the version in Cargo.toml
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          $v = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          if ("v$v" -ne $env:GITHUB_REF_NAME) { throw "the tag $env:GITHUB_REF_NAME is not v$v" }
+      - name: The agent for the servers
+        run: cargo build --locked --release -p rustrack-agent --target x86_64-unknown-linux-musl --target aarch64-unknown-linux-musl
+      - name: RustRack, with the agent in it
+        env:
+          RUSTRACK_EMBED_AGENTS: 1
+        run: cargo build --locked --release -p rustrack --target ${{ matrix.target }}
+      - name: Zip
+        run: |
+          $v = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          New-Item -ItemType Directory package | Out-Null
+          Copy-Item target/${{ matrix.target }}/release/rustrack.exe, LICENSE package
+          Compress-Archive package/* "rustrack-$v-${{ matrix.arch }}.zip"
+          Get-FileHash "rustrack-$v-${{ matrix.arch }}.zip" | Format-List
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rustrack-${{ matrix.arch }}
+          path: rustrack-*.zip
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [test, package]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      # Noch als Vorabversion: Installierte RustRacks sehen sie erst, wenn die unterschriebene Datei dabei ist
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum rustrack-*.zip
+          gh release create "$GITHUB_REF_NAME" rustrack-*.zip --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease --title "RustRack ${GITHUB_REF_NAME#v}" --notes "Built by this repository's workflow from $GITHUB_REF_NAME ($GITHUB_SHA)."

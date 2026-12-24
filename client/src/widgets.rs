@@ -2,7 +2,7 @@
 
 use crate::lang::t;
 use crate::link::Link;
-use crate::theme::Palette;
+use crate::theme::{Palette, pt};
 use gpui_kit::assets::IconName as L;
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -33,7 +33,7 @@ pub fn button(id: impl Into<ElementId>, icon: Option<L>, label: impl Into<Shared
         .rounded_full()
         .bg(bg)
         .text_color(fg)
-        .text_size(px(13.))
+        .text_size(pt(13.))
         .when(kind == Kind::Plain, |d| d.border_1().border_color(p.border))
         .when(enabled, |d| d.tab_index(0).cursor_pointer().hover(|s| s.opacity(0.85)).active(|s| s.opacity(0.7)))
         .when(!enabled, |d| d.opacity(0.4))
@@ -79,7 +79,7 @@ pub fn card(p: &Palette) -> Div {
 }
 
 pub fn title(text: impl Into<SharedString>) -> Div {
-    div().truncate().text_size(px(19.)).font_weight(FontWeight::SEMIBOLD).child(text.into())
+    div().truncate().text_size(pt(19.)).font_weight(FontWeight::SEMIBOLD).child(text.into())
 }
 
 pub fn notice(icon: L, color: Hsla, text: impl Into<SharedString>, p: &Palette) -> Div {
@@ -91,16 +91,16 @@ pub fn notice(icon: L, color: Hsla, text: impl Into<SharedString>, p: &Palette) 
         .rounded(px(10.))
         .bg(color.opacity(0.12))
         .child(Icon::new(icon).size(px(16.)).flex_shrink_0().mt(px(1.)).text_color(color))
-        .child(div().flex_1().min_w_0().text_size(px(13.)).text_color(p.text).child(text.into()))
+        .child(div().flex_1().min_w_0().text_size(pt(13.)).text_color(p.text).child(text.into()))
 }
 
 pub fn field(label: impl Into<SharedString>, input: impl IntoElement, p: &Palette) -> Div {
-    v_flex().min_w_0().gap(px(5.)).child(div().text_size(px(12.)).text_color(p.text_secondary).child(label.into())).child(input)
+    v_flex().min_w_0().gap(px(5.)).child(div().text_size(pt(12.)).text_color(p.text_secondary).child(label.into())).child(input)
 }
 
 /// Schalter mit Text; beides ist anklickbar.
 pub fn label_switch(id: &'static str, on: bool, text: impl Into<SharedString>, p: &Palette) -> Stateful<Div> {
-    h_flex().id((id, 1usize)).gap(px(12.)).cursor_pointer().child(switch(id, on, p)).child(div().text_size(px(13.)).child(text.into()))
+    h_flex().id((id, 1usize)).gap(px(12.)).cursor_pointer().child(switch(id, on, p)).child(div().text_size(pt(13.)).child(text.into()))
 }
 
 /// Auswahl aus wenigen Möglichkeiten
@@ -122,7 +122,7 @@ pub fn log_box(id: &'static str, text: SharedString, p: &Palette) -> Stateful<Di
         .border_1()
         .border_color(p.border)
         .font_family("Consolas")
-        .text_size(px(12.5))
+        .text_size(pt(12.5))
         .child(text)
 }
 

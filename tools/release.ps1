@@ -1,7 +1,7 @@
 ﻿# Veröffentlicht eine neue Version als GitHub Release. Die Versionsnummer steht in Cargo.toml.
 #   tools\release.ps1 -Repo besitzer/name   beim ersten Mal: Repo eintragen und Signierschlüssel anlegen
-#   tools\release.ps1                        bauen, testen, unterschreiben; zeigt am Ende, was veröffentlicht würde
-#   tools\release.ps1 -Publish               dasselbe, danach hochladen (braucht die GitHub CLI: gh auth login)
+#   tools\release.ps1                        alles hier testen und bauen
+#   tools\release.ps1 -Publish               Tag hochladen, GitHub baut daraus, hier unterschreiben (braucht die GitHub CLI: gh auth login)
 param([string]$Repo, [switch]$Publish)
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path $PSScriptRoot)
@@ -30,15 +30,44 @@ $repo = ((Get-Content $conf) -match '^repo=') -replace '^repo=', ''
 $version = ([regex]'(?m)^version = "(\d+\.\d+\.\d+)"').Match((Get-Content Cargo.toml -Raw)).Groups[1].Value
 if (-not $version) { throw 'Keine Version in Cargo.toml gefunden.' }
 
-& "$PSScriptRoot\test.ps1"
-& "$PSScriptRoot\build.ps1"
-Assert-Ok 'Build'
-$asset = 'dist\RustRack-windows-x86_64.exe'
-Copy-Item 'dist\RustRack.exe' $asset -Force
+if (-not $Publish) {
+    & "$PSScriptRoot\test.ps1"
+    & "$PSScriptRoot\build.ps1"
+    Assert-Ok 'Build'
+    Write-Host "Bereit: Version $version fuer $repo. Veroeffentlichen: tools\release.ps1 -Publish"
+    exit
+}
+if (git status --porcelain) { throw 'Es gibt noch nicht gesicherte Aenderungen.' }
+$tag = "v$version"
+git push origin "HEAD:main"
+Assert-Ok 'Hochladen'
+git tag $tag
+Assert-Ok 'Tag anlegen'
+git push origin $tag
+Assert-Ok 'Tag hochladen'
+
+# GitHub baut aus dem Tag und legt eine Vorabversion mit den Zips an
+$run = $null
+foreach ($i in 1..30) {
+    Start-Sleep 4
+    $run = gh run list --repo $repo --workflow release.yml --branch $tag --limit 1 --json databaseId --jq '.[0].databaseId'
+    if ($run) { break }
+}
+if (-not $run) { throw 'GitHub hat den Bau nicht gestartet.' }
+gh run watch $run --repo $repo --exit-status --interval 20 | Out-Null
+Assert-Ok "Bau auf GitHub ($run)"
+
+# Fuer die eingebaute Update-Suche: dieselbe Datei wie im Zip, hier unterschrieben
+$dir = "dist\$tag"
+New-Item -ItemType Directory -Force $dir | Out-Null
+gh release download $tag --repo $repo --pattern "rustrack-$version-x64.zip" --dir $dir --clobber
+Assert-Ok 'Zip laden'
+Expand-Archive "$dir\rustrack-$version-x64.zip" "$dir\zip" -Force
+$asset = "$dir\RustRack-windows-x86_64.exe"
+Copy-Item "$dir\zip\rustrack.exe" $asset -Force
 cargo $tc run -q -p rustrack --example sign -- sign $key $version $asset
 Assert-Ok 'Unterschreiben'
-Write-Host "Bereit: Version $version fuer $repo ($asset und $asset.sig)"
-if ($Publish) {
-    gh release create "v$version" $asset "$asset.sig" --repo $repo --title "RustRack $version" --generate-notes
-    Assert-Ok 'Veroeffentlichen'
-}
+gh release upload $tag $asset "$asset.sig" --repo $repo --clobber
+Assert-Ok 'Unterschriebene Datei hochladen'
+gh release edit $tag --repo $repo --prerelease=false --latest
+Assert-Ok 'Veroeffentlichen'

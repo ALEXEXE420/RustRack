@@ -187,15 +187,18 @@ eine passende Änderung, die es dort noch nicht gibt.
   Seite (`client/src/dock.rs`). Der Knopf neben „Server“ macht wieder ein eigenes Fenster daraus.
 - Beide reden über eine Named Pipe, die nur derselbe Windows-User öffnen darf. Darüber gehen Servernamen und Dateipfade,
   keine Passwörter.
-- Eingebettet gelten Modus, Sprache und Menü-Material von Rusty-Files, die eigenen Einstellungen dazu sind dann ausgeblendet.
-  Im eigenen Fenster gelten wieder die von RustRack.
+- Als Add-on sieht RustRack aus wie Rusty-Files: Modus, Farben, Akzent, Schrift, Textgröße, Sprache und Material kommen aus
+  dessen `look.json`, auch im eigenen Fenster. Die eigenen Einstellungen dazu sind dann ausgeblendet.
+- Beim Entfernen in Rusty-Files nimmt `--uninstall` die Einträge in KI-Programmen heraus, die auf das Add-on zeigen.
+  Server-Liste und gespeicherte Passwörter bleiben.
 - Endet Rusty-Files, endet das eingebettete RustRack mit. Läuft noch eine Übertragung, bleibt es als eigenes Fenster offen.
 - Als Add-on wird RustRack von Rusty-Files aktualisiert, die eigene Update-Suche ist dann aus.
 
 ## Updates veröffentlichen
 
-`tools\release.ps1 -Repo besitzer/name` trägt das Repo ein und legt den Signierschlüssel an, `tools\release.ps1 -Publish`
-veröffentlicht. Der geheime Schlüssel liegt außerhalb des Projekts und gehört gesichert.
+`tools\release.ps1 -Repo besitzer/name` trägt das Repo ein und legt den Signierschlüssel an. `tools\release.ps1 -Publish`
+lädt einen Tag hoch, GitHub baut daraus die Zips (`.github/workflows/release.yml`), und das Skript unterschreibt die Datei für
+die eingebaute Update-Suche. Der geheime Schlüssel liegt außerhalb des Projekts und gehört gesichert.
 
 ## Dateien
 

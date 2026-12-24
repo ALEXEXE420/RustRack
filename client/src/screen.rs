@@ -4,7 +4,7 @@ use crate::lang::{t, tr};
 use crate::keys::{self, TextSink};
 use crate::link::{Link, RUNTIME};
 use crate::rfb::{self, Frame, Input};
-use crate::theme::Palette;
+use crate::theme::{Palette, pt};
 use crate::widgets::{Kind, ask, button, notice, title};
 use futures::StreamExt as _;
 use gpui_kit::assets::IconName as L;
@@ -261,7 +261,7 @@ impl Render for ScreenView {
                     h_flex()
                         .px(px(6.))
                         .gap(px(10.))
-                        .child(div().flex_1().text_size(px(12.5)).text_color(p.text_secondary).child(if live.image.is_none() {
+                        .child(div().flex_1().text_size(pt(12.5)).text_color(p.text_secondary).child(if live.image.is_none() {
                             t("Bild wird geladen …")
                         } else if control {
                             t("Ins Bild klicken, dann gehen Tastatur und Maus an den Server.")
@@ -295,7 +295,7 @@ impl Render for ScreenView {
                 .gap(px(14.))
                 .child(gpui_kit::component::Icon::new(L::Monitor).size(px(44.)).text_color(p.accent))
                 .child(title(t("Bildschirm")))
-                .child(div().max_w(px(460.)).text_center().text_size(px(13.)).text_color(p.text_secondary).child(self.busy.clone().unwrap_or(text.into())))
+                .child(div().max_w(px(460.)).text_center().text_size(pt(13.)).text_color(p.text_secondary).child(self.busy.clone().unwrap_or(text.into())))
                 .children(self.error.clone().map(|e| div().max_w(px(560.)).child(notice(L::TriangleAlert, p.danger, tr(&e), &p))))
                 .when(idle && status.installed && self.control(), |d| {
                     d.child(button("on", Some(L::Power), t("Starten"), Kind::Primary, true, &p).on_click(

@@ -10,7 +10,7 @@ use crate::store::{self, Mode, Server, Store};
 use crate::assistants::{self, Assistant};
 use crate::mcp;
 use crate::menu;
-use crate::theme::Palette;
+use crate::theme::{Palette, pt};
 use crate::update::{self, Release};
 use crate::widgets::{Kind, button, card, icon_button, label_switch, notice, switch, title};
 use crate::workspace::Workspace;
@@ -90,7 +90,7 @@ pub struct App {
     message: Option<SharedString>,
     pub glass: Glass,
     /// (dunkel, schwarz), wie es zuletzt für die Bausteine galt
-    theme: Option<(bool, bool)>,
+    theme: Option<(bool, bool, usize)>,
     /// Zählt Änderungen am Aussehen, damit nur die letzte gespeichert wird
     pub look_changes: u64,
     pub sliders: [FocusHandle; 5],
@@ -115,12 +115,15 @@ fn is_dark(window: &Window) -> bool {
 fn apply_component_theme(dark: bool, black: bool, cx: &mut gpui_kit::App) {
     Theme::change(if dark { ThemeMode::Dark } else { ThemeMode::Light }, None, cx);
     Theme::update(cx, |t| {
-        let p = Palette::of(dark, black);
+        let (p, host) = (Palette::base(dark, black), look::host());
+        t.font_size = pt(16.);
         // Die eigene Fläche liegt über dem Glas; der Hintergrund der Bausteine bleibt frei
         t.background = transparent_black();
         t.popover = p.card_bg;
         t.selection = p.accent.opacity(if dark { 0.45 } else { 0.32 });
-        if std::path::Path::new(r"C:\Windows\Fonts\SegUIVar.ttf").exists() {
+        if let Some(font) = host.and_then(|h| h.font.clone()) {
+            t.font_family = font.into();
+        } else if std::path::Path::new(r"C:\Windows\Fonts\SegUIVar.ttf").exists() {
             t.font_family = "Segoe UI Variable Text".into();
         }
     });
@@ -210,6 +213,16 @@ impl App {
         window.on_window_should_close(cx, |_, _| !dock::docked());
         dock::go(if self.guest { Place::Hidden } else { Place::Own }, window);
         dock::set_servers(&self.store.servers);
+        // Rusty-Files schreibt sein Aussehen bei jeder Änderung neu
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_millis(500)).await;
+                if cx.background_spawn(async { look::poll() }).await && this.update_in(cx, |app, window, cx| app.apply_look(window, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
         let mut msgs = dock::serve();
         cx.spawn_in(window, async move |this, cx| {
             while let Some((from, m)) = msgs.next().await {
@@ -240,7 +253,7 @@ impl App {
                     return;
                 }
                 self.host = Some(from);
-                look::set_host(Some(look));
+                look::follow(look);
                 dock::go(Place::Docked, window);
                 self.apply_look(window, cx);
             }
@@ -284,7 +297,7 @@ impl App {
     fn undock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         menu::close(cx);
         dock::go(Place::Own, window);
-        look::set_host(None);
+        look::follow(None);
         self.apply_look(window, cx);
         window.activate_window();
     }
@@ -304,8 +317,10 @@ impl App {
     /// Bringt Farben, Fenster und Glas auf den Stand der Einstellungen.
     pub fn apply_look(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (dark, black) = (is_dark(window), look::get().mode == look::Mode::Black);
-        if self.theme != Some((dark, black)) {
-            self.theme = Some((dark, black));
+        // Die Adresse steht für den Inhalt: Jede Änderung von `look.json` ergibt einen neuen
+        let theme = Some((dark, black, look::host().map_or(0, |h| std::sync::Arc::as_ptr(&h) as usize)));
+        if self.theme != theme {
+            self.theme = theme;
             apply_component_theme(dark, black, cx);
         }
         self.glass.sync(dark, window);
@@ -738,8 +753,8 @@ impl App {
                         v_flex()
                             .flex_1()
                             .min_w_0()
-                            .child(div().truncate().text_size(px(13.5)).child(SharedString::from(s.name.clone())))
-                            .child(div().truncate().text_size(px(11.)).text_color(p.text_tertiary).child(SharedString::from(login))),
+                            .child(div().truncate().text_size(pt(13.5)).child(SharedString::from(s.name.clone())))
+                            .child(div().truncate().text_size(pt(11.)).text_color(p.text_tertiary).child(SharedString::from(login))),
                     )
                     .child(div().size(px(8.)).flex_shrink_0().rounded_full().bg(dot))
                     .on_click(cx.listener(move |this, _, window, cx| this.select(id.clone(), window, cx))),
@@ -756,7 +771,7 @@ impl App {
                     .h(px(34.))
                     .pl(px(12.))
                     .justify_between()
-                    .child(div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(p.text_tertiary).child(t("Server")))
+                    .child(div().text_size(pt(12.)).font_weight(FontWeight::SEMIBOLD).text_color(p.text_tertiary).child(t("Server")))
                     .child(div().flex_1())
                     .when(dock::docked(), |d| {
                         d.child(icon_button("undock", L::PictureInPicture2, p).on_click(cx.listener(|this, _, window, cx| this.undock(window, cx))))
@@ -776,7 +791,7 @@ impl App {
                     .gap(px(10.))
                     .rounded(px(14.))
                     .cursor_pointer()
-                    .text_size(px(13.))
+                    .text_size(pt(13.))
                     .text_color(p.text_secondary)
                     .when(self.settings, |d| d.bg(p.selection))
                     .hover(move |s| s.bg(hover))
@@ -795,7 +810,7 @@ impl App {
     /// Eine Zeile je gefundenem KI-Programm: Erst mit dem Eintrag dort findet es RustRack.
     fn assistants_view(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
         use assistants::State;
-        let small = |t: SharedString| div().text_size(px(12.5)).text_color(p.text_secondary).child(t);
+        let small = |t: SharedString| div().text_size(pt(12.5)).text_color(p.text_secondary).child(t);
         let rows = self.assistants.0.iter().enumerate().map(|(i, a)| {
             let (dot, text) = match a.state {
                 State::On => (p.ok, t("Verbunden")),
@@ -809,7 +824,7 @@ impl App {
             h_flex()
                 .gap(px(10.))
                 .child(div().size(px(8.)).flex_shrink_0().rounded_full().bg(dot))
-                .child(v_flex().flex_1().min_w_0().child(div().text_size(px(13.)).child(a.name)).child(small(text.into())))
+                .child(v_flex().flex_1().min_w_0().child(div().text_size(pt(13.)).child(a.name)).child(small(text.into())))
                 .when(a.state == State::On, |d| d.child(act("ai-off", t("Trennen"), Kind::Plain, false, cx)))
                 .when(a.state == State::Off, |d| d.child(act("ai-on", t("Verbinden"), Kind::Primary, true, cx)))
                 .when(a.state == State::Stale, |d| d.child(act("ai-fix", t("Neu verbinden"), Kind::Primary, true, cx)))
@@ -833,7 +848,7 @@ impl App {
                     .p(px(10.))
                     .rounded(px(10.))
                     .bg(p.hover)
-                    .child(div().flex_1().min_w_0().font_family("Consolas").text_size(px(12.)).child(SharedString::from(snippet)))
+                    .child(div().flex_1().min_w_0().font_family("Consolas").text_size(pt(12.)).child(SharedString::from(snippet)))
                     .child(icon_button("copy", L::Copy, p).on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone())))),
             )
     }
@@ -851,7 +866,7 @@ impl App {
     }
 
     fn settings_view(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
-        let small = |t: SharedString| div().text_size(px(13.)).text_color(p.text_secondary).child(t);
+        let small = |t: SharedString| div().text_size(pt(13.)).text_color(p.text_secondary).child(t);
         let mcp = card(p)
             .child(title(t("KI-Assistenten (MCP)")))
             .child(small(
@@ -903,8 +918,8 @@ impl App {
             });
         v_flex()
             .gap(px(16.))
-            // Eingebettet bestimmt Rusty-Files das Aussehen und die Sprache
-            .when(!dock::docked(), |d| d.child(self.look_view(p, cx)).children(self.glass_view(p, cx)))
+            // Als Add-on und eingebettet bestimmt Rusty-Files das Aussehen und die Sprache
+            .when(look::host().is_none(), |d| d.child(self.look_view(p, cx)).children(self.glass_view(p, cx)))
             .child(mcp)
             .child(updates)
     }
@@ -941,7 +956,7 @@ impl App {
                             .p(px(12.))
                             .rounded(px(10.))
                             .bg(p.hover)
-                            .text_size(px(13.))
+                            .text_size(pt(13.))
                             .child(SharedString::from(q.text.clone())),
                     )
                     .child(
@@ -951,7 +966,7 @@ impl App {
                             .child(button("deny", None, t("Ablehnen"), Kind::Plain, true, p).on_click(answer(false)))
                             .when(self.questions.len() > 1, |d| {
                                 let more = tf!("noch {} weitere", self.questions.len() - 1);
-                                d.child(div().text_size(px(12.)).text_color(p.text_tertiary).child(SharedString::from(more)))
+                                d.child(div().text_size(pt(12.)).text_color(p.text_tertiary).child(SharedString::from(more)))
                             }),
                     ),
             ),
@@ -960,7 +975,7 @@ impl App {
 
     fn form_view(&self, f: &Form, p: &Palette, cx: &mut Context<Self>) -> Div {
         let field = |label: &'static str, e: &Entity<InputState>| {
-            v_flex().flex_1().min_w_0().gap(px(5.)).child(div().text_size(px(12.)).text_color(p.text_secondary).child(label)).child(Input::new(e))
+            v_flex().flex_1().min_w_0().gap(px(5.)).child(div().text_size(pt(12.)).text_color(p.text_secondary).child(label)).child(Input::new(e))
         };
         card(p)
             .child(title(if f.id.is_empty() { t("Server hinzufügen") } else { t("Server bearbeiten") }))
@@ -979,7 +994,7 @@ impl App {
                         }
                         cx.notify();
                     })))
-                    .child(div().text_size(px(13.)).child(if f.mode == Mode::Ask { t("Agent an / installieren") } else { t("Agent aus") })),
+                    .child(div().text_size(pt(13.)).child(if f.mode == Mode::Ask { t("Agent an / installieren") } else { t("Agent aus") })),
             )
             .children(f.error.clone().map(|e| notice(L::TriangleAlert, p.danger, tr(&e), p)))
             .child(
@@ -1036,7 +1051,7 @@ impl App {
                     .flex_1()
                     .min_w_0()
                     .child(title(s.name.clone()))
-                    .child(div().truncate().text_size(px(12.5)).text_color(p.text_secondary).child(SharedString::from(format!("{}@{}:{}", s.user, s.host, s.port)))),
+                    .child(div().truncate().text_size(pt(12.5)).text_color(p.text_secondary).child(SharedString::from(format!("{}@{}:{}", s.user, s.host, s.port)))),
             )
             .child(icon_button("edit", L::Pencil, p).on_click(cx.listener(move |this, _, window, cx| this.open_form(Some(server.clone()), window, cx))))
             .child(icon_button("delete", L::Trash, p).on_click(cx.listener(|this, _, _, cx| {
@@ -1072,7 +1087,7 @@ impl App {
         base.child(
             v_flex()
                 .gap(px(5.))
-                .child(div().text_size(px(12.)).text_color(p.text_secondary).child(label))
+                .child(div().text_size(pt(12.)).text_color(p.text_secondary).child(label))
                 .child(Input::new(&self.secret).mask_toggle()),
         )
         .child(
@@ -1082,7 +1097,7 @@ impl App {
                     this.keep_secret = !this.keep_secret;
                     cx.notify();
                 })))
-                .child(div().text_size(px(13.)).child(t("Im Schlüsselbund des Systems speichern"))),
+                .child(div().text_size(pt(13.)).child(t("Im Schlüsselbund des Systems speichern"))),
         )
         .child(
             h_flex()
@@ -1099,11 +1114,11 @@ impl App {
         let text = tf!("Mit {}:{} verbindest du dich zum ersten Mal. Stimmt dieser Fingerabdruck mit dem des Servers überein? Erst danach wird das Passwort übertragen.", s.host, s.port);
         card(p)
             .child(title(t("Unbekannter Server")))
-            .child(div().text_size(px(13.)).text_color(p.text_secondary).child(SharedString::from(text)))
-            .child(div().p(px(12.)).rounded(px(10.)).bg(p.hover).font_family("Consolas").text_size(px(12.5)).child(SharedString::from(fp.to_string())))
+            .child(div().text_size(pt(13.)).text_color(p.text_secondary).child(SharedString::from(text)))
+            .child(div().p(px(12.)).rounded(px(10.)).bg(p.hover).font_family("Consolas").text_size(pt(12.5)).child(SharedString::from(fp.to_string())))
             .child(
                 div()
-                    .text_size(px(12.))
+                    .text_size(pt(12.))
                     .text_color(p.text_tertiary)
                     .child(t("Auf dem Server anzeigen: for f in /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -lf $f; done")),
             )
@@ -1132,7 +1147,7 @@ impl App {
                 t("Aktualisieren"),
             ),
         };
-        let small = |t: SharedString| div().text_size(px(13.)).text_color(p.text_secondary).child(t);
+        let small = |t: SharedString| div().text_size(pt(13.)).text_color(p.text_secondary).child(t);
         card(p)
             .child(title(head))
             .child(small(text.into()))
@@ -1147,7 +1162,7 @@ impl App {
                         this.remember_agentless = !this.remember_agentless;
                         cx.notify();
                     })))
-                    .child(div().text_size(px(13.)).child(t("„Ohne Agent“ für diesen Server merken"))),
+                    .child(div().text_size(pt(13.)).child(t("„Ohne Agent“ für diesen Server merken"))),
             )
             .child(
                 h_flex()
@@ -1181,7 +1196,7 @@ impl App {
                 .gap(px(14.))
                 .child(Icon::new(L::Server).size(px(44.)).text_color(p.accent))
                 .child(title(t("Noch kein Server")))
-                .child(div().text_size(px(13.)).text_color(p.text_secondary).child(t("Füge deinen ersten Linux-Server hinzu.")))
+                .child(div().text_size(pt(13.)).text_color(p.text_secondary).child(t("Füge deinen ersten Linux-Server hinzu.")))
                 .child(
                     button("first", Some(L::Plus), t("Server hinzufügen"), Kind::Primary, true, p)
                         .on_click(cx.listener(|this, _, window, cx| this.open_form(None, window, cx))),
@@ -1193,7 +1208,7 @@ impl App {
             Some(Phase::Connecting(step)) => centered(
                 card(p)
                     .child(title(s.name.clone()))
-                    .child(div().text_size(px(13.)).text_color(p.text_secondary).child(SharedString::from(tr(step))))
+                    .child(div().text_size(pt(13.)).text_color(p.text_secondary).child(SharedString::from(tr(step))))
                     .child(h_flex().child(self.cancel_button(p, cx))),
             ),
             Some(Phase::UnknownHost(fp)) => centered(self.host_view(s, fp, p, cx)),
@@ -1219,7 +1234,7 @@ impl App {
                                     .flex_1()
                                     .min_w_0()
                                     .child(title(s.name.clone()))
-                                    .child(div().truncate().text_size(px(12.)).text_color(p.text_secondary).child(SharedString::from(info))),
+                                    .child(div().truncate().text_size(pt(12.)).text_color(p.text_secondary).child(SharedString::from(info))),
                             )
                             .when(agent.is_none(), |d| {
                                 d.child(
@@ -1263,7 +1278,7 @@ impl Render for App {
                     h_flex()
                         .gap(px(8.))
                         .child(Icon::new(L::Server).size(px(15.)).text_color(p.accent))
-                        .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).child("RustRack")),
+                        .child(div().text_size(pt(13.)).font_weight(FontWeight::SEMIBOLD).child("RustRack")),
                 ),
             ))
             .child(

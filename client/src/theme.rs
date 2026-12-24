@@ -26,10 +26,26 @@ pub struct Palette {
     pub warn: Hsla,
 }
 
+/// Schriftgröße in Pixeln; folgt der Textgröße von Rusty-Files.
+pub fn pt(size: f32) -> Pixels {
+    px(size * look::host().map_or(1.0, |h| h.text))
+}
+
 fn hexa(c: u32, a: f32) -> Hsla {
     let mut h: Hsla = rgb(c).into();
     h.a = a;
     h
+}
+
+/// `#RRGGBB` oder `#RRGGBBAA`
+fn parse_color(s: &str) -> Option<Hsla> {
+    let h = s.strip_prefix('#').filter(|h| h.bytes().all(|b| b.is_ascii_hexdigit()))?;
+    let n = u32::from_str_radix(h, 16).ok()?;
+    match h.len() {
+        6 => Some(rgb(n).into()),
+        8 => Some(rgba(n).into()),
+        _ => None,
+    }
 }
 
 /// Deckkraft von `window_bg` und `content_bg` über dem Glas für den Regler „Schleier“ (Werte aus rustyfiles): 50 ist die Vorgabe,
@@ -54,6 +70,13 @@ impl Palette {
         if look.mode == Mode::Black {
             return p;
         }
+        if let Some(h) = look::host() {
+            // Diese Farben sind schon so durchsichtig, wie es zum Material gehört
+            if glass::shown() || glass::acrylic_instead() || look.window_material() != WindowBackgroundAppearance::Opaque {
+                p.window_bg.a = h.palette.window_bg.a;
+            }
+            return p;
+        }
         if glass::shown() {
             (p.window_bg.a, p.content_bg.a) = glass_washes(dark, look.glass[4]);
         } else if look.window_material() != WindowBackgroundAppearance::Opaque {
@@ -64,7 +87,41 @@ impl Palette {
 
     /// Dieselben Farben für ein deckendes Fenster
     pub fn solid(cx: &App) -> Palette {
-        Palette::of(cx.theme().mode.is_dark(), look::get().mode == Mode::Black)
+        Palette::base(cx.theme().mode.is_dark(), look::get().mode == Mode::Black)
+    }
+
+    /// Die Farben von Rusty-Files, solange RustRack ihm folgt, sonst die eigenen
+    pub fn base(dark: bool, black: bool) -> Palette {
+        match look::host() {
+            Some(h) => Palette { window_bg: Hsla { a: 1.0, ..h.palette.window_bg }, ..h.palette },
+            None => Palette::of(dark, black),
+        }
+    }
+
+    /// Setzt die Farben ein, die in `look.json` stehen; was dort fehlt oder kaputt ist, bleibt.
+    pub fn with(mut self, colors: &serde_json::Value) -> Palette {
+        for (name, slot) in [
+            ("window", &mut self.window_bg),
+            ("content", &mut self.content_bg),
+            ("card", &mut self.card_bg),
+            ("text", &mut self.text),
+            ("text_secondary", &mut self.text_secondary),
+            ("text_tertiary", &mut self.text_tertiary),
+            ("border", &mut self.border),
+            ("accent", &mut self.accent),
+            ("accent_text", &mut self.accent_text),
+            ("hover", &mut self.hover),
+            ("pressed", &mut self.pressed),
+            ("selection", &mut self.selection),
+            ("danger", &mut self.danger),
+        ] {
+            if let Some(c) = colors[name].as_str().and_then(parse_color) {
+                *slot = c;
+            }
+        }
+        // Dialoge und Menüs liegen über anderem Inhalt
+        self.card_bg.a = 1.0;
+        self
     }
 
     pub fn of(dark: bool, black: bool) -> Palette {
@@ -124,7 +181,7 @@ impl Palette {
         }
     }
 
-    fn dark(&self) -> bool {
+    pub fn dark(&self) -> bool {
         self.text.l > 0.5
     }
 

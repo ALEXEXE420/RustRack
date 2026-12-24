@@ -9,7 +9,7 @@ use crate::link::Link;
 use crate::screen::ScreenView;
 use crate::services::Services;
 use crate::tasks::Tasks;
-use crate::theme::Palette;
+use crate::theme::{Palette, pt};
 use gpui_kit::assets::IconName as L;
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -166,7 +166,7 @@ impl Render for Workspace {
                 .rounded_full()
                 .cursor_pointer()
                 .tab_index(0)
-                .text_size(px(13.))
+                .text_size(pt(13.))
                 .when(on, |d| d.bg(p.accent).text_color(p.accent_text))
                 .when(!on, |d| d.text_color(p.text_secondary).hover(move |s| s.bg(hover)))
                 .child(Icon::new(icon).size(px(15.)))
@@ -188,7 +188,7 @@ impl Render for Workspace {
                 h_flex().flex_shrink_0().px(px(18.)).pt(px(10.)).gap(px(14.)).child(
                     h_flex().flex_shrink_0().p(px(3.)).gap(px(2.)).rounded_full().bg(p.tile_bg).border_1().border_color(p.border).children(tabs),
                 )
-                .children(self.missing().map(|m| div().flex_1().min_w_0().text_size(px(12.)).text_color(p.text_secondary).child(m))),
+                .children(self.missing().map(|m| div().flex_1().min_w_0().text_size(pt(12.)).text_color(p.text_secondary).child(m))),
             )
             .child(div().flex_1().min_h_0().child(view))
     }

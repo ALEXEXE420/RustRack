@@ -5,7 +5,6 @@
 //! ist es gelöst, bevor ein Rusty-Files-Fenster zugeht. Hochgeladen wird auf Zuruf nichts, das bestätigt der Nutzer hier.
 
 use crate::link::RUNTIME;
-use crate::look::Look;
 use crate::store::Server;
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use gpui_kit::Window;
@@ -23,8 +22,9 @@ use tokio::sync::watch;
 pub enum Wish {
     /// Einbetten. Ein eigenes Fenster wird nur mit `take` hereingeholt, das hat der Nutzer dann angeklickt.
     Dock {
-        /// Das Aussehen von Rusty-Files: Eingebettet gilt es statt des eigenen.
-        look: Look,
+        /// `look.json` von Rusty-Files: Eingebettet gilt es statt des eigenen Aussehens.
+        #[serde(default)]
+        look: Option<PathBuf>,
         #[serde(default)]
         take: bool,
     },
@@ -264,8 +264,6 @@ mod channel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lang::Lang;
-    use crate::look::{MenuMaterial, Mode};
     use futures::StreamExt;
 
     #[tokio::test]
@@ -276,15 +274,14 @@ mod tests {
         let (r, mut w) = tokio::io::split(me);
         let mut r = BufReader::new(r).lines();
         assert_eq!(r.next_line().await.unwrap().unwrap(), r#"{"place":"own","window":0,"servers":[]}"#);
-        w.write_all(b"kaputt\n{\"do\":\"morgen\"}\n{\"do\":\"dock\",\"look\":{\"mode\":\"black\",\"menu\":\"neu\",\"lang\":\"english\"}}\n").await.unwrap();
+        w.write_all(b"kaputt\n{\"do\":\"morgen\"}\n{\"do\":\"dock\",\"look\":\"C:/a/look.json\"}\n").await.unwrap();
         w.write_all(br#"{"do":"upload","server":"a","files":["C:\\x y\\\u00e4.txt"]}"#).await.unwrap();
         w.write_all(b"\n").await.unwrap();
         let mut next = async || match rx.next().await.unwrap() {
             (7, Msg::Wish(w)) => Some(w),
             _ => None,
         };
-        let Some(Wish::Dock { look, take: false }) = next().await else { panic!("kein Einbetten") };
-        assert_eq!((look.mode, look.menu, look.lang), (Mode::Black, MenuMaterial::Automatic, Lang::English));
+        assert_eq!(next().await, Some(Wish::Dock { look: Some("C:/a/look.json".into()), take: false }));
         assert_eq!(next().await, Some(Wish::Upload { server: "a".into(), files: vec![r"C:\x y\ä.txt".into()] }));
         drop((r, w));
         assert_eq!(next().await, None);

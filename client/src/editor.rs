@@ -5,7 +5,7 @@ use crate::tf;
 use crate::link::Link;
 use crate::remote::{self, Text};
 use rustrack_shared::protocol::FileAction;
-use crate::theme::Palette;
+use crate::theme::{Palette, pt};
 use crate::widgets::{Kind, button, notice};
 use gpui_kit::assets::IconName as L;
 use gpui_kit::component::input::{Editor, EditorState, InputEvent};
@@ -191,10 +191,10 @@ impl Render for TextEditor {
                 v_flex()
                     .flex_1()
                     .min_w_0()
-                    .child(div().truncate().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).child(SharedString::from(name)))
-                    .child(div().truncate().text_size(px(11.5)).text_color(p.text_tertiary).child(SharedString::from(self.path.clone()))),
+                    .child(div().truncate().text_size(pt(14.)).font_weight(FontWeight::SEMIBOLD).child(SharedString::from(name)))
+                    .child(div().truncate().text_size(pt(11.5)).text_color(p.text_tertiary).child(SharedString::from(self.path.clone()))),
             )
-            .child(div().text_size(px(12.)).text_color(if dirty { p.warn } else { p.text_tertiary }).child(SharedString::from(state)))
+            .child(div().text_size(pt(12.)).text_color(if dirty { p.warn } else { p.text_tertiary }).child(SharedString::from(state)))
             .child(
                 button("save", Some(L::Save), t("Speichern"), Kind::Primary, !self.saving, &p)
                     .when(!self.saving, |d| d.on_click(cx.listener(|this, _, window, cx| this.save(false, window, cx)))),
@@ -216,7 +216,7 @@ impl Render for TextEditor {
                     h_flex()
                         .gap(px(8.))
                         .child(Icon::new(L::Server).size(px(15.)).text_color(p.accent))
-                        .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).child(t("RustRack Texteditor"))),
+                        .child(div().text_size(pt(13.)).font_weight(FontWeight::SEMIBOLD).child(t("RustRack Texteditor"))),
                 ),
             )
             .child(toolbar)
@@ -232,8 +232,8 @@ impl Render for TextEditor {
                     .border_1()
                     .border_color(p.border)
                     .bg(p.content_bg)
-                    .child(Editor::new(&self.state).h_full().font_family("Consolas").text_size(px(13.5))),
+                    .child(Editor::new(&self.state).h_full().font_family("Consolas").text_size(pt(13.5))),
             )
-            .child(div().flex_shrink_0().px(px(18.)).py(px(8.)).text_size(px(11.5)).text_color(p.text_tertiary).child(SharedString::from(foot)))
+            .child(div().flex_shrink_0().px(px(18.)).py(px(8.)).text_size(pt(11.5)).text_color(p.text_tertiary).child(SharedString::from(foot)))
     }
 }

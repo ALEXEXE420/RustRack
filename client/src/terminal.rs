@@ -3,7 +3,7 @@
 use crate::lang::t;
 use crate::keys::{self, TextSink};
 use crate::link::{Link, RUNTIME};
-use crate::theme::Palette;
+use crate::theme::{Palette, pt};
 use crate::widgets::{Kind, button};
 use alacritty_terminal::event::{Event, EventListener};
 use alacritty_terminal::grid::{Dimensions, Scroll};
@@ -611,7 +611,7 @@ impl Render for Terminal {
             )
             .when(!self.can_type && self.ended.is_none(), |d| {
                 let text = if self.source == Source::Shell { t("Verbindet …") } else { t("Nur ansehen: Dieser Account darf hier keine Befehle eingeben.") };
-                d.child(div().px(px(18.)).pb(px(12.)).text_size(px(13.)).text_color(p.text_secondary).child(text))
+                d.child(div().px(px(18.)).pb(px(12.)).text_size(pt(13.)).text_color(p.text_secondary).child(text))
             })
             // Dass ein Dienst nicht läuft, sagt schon die Leiste darunter
             .when_some(self.ended.clone().filter(|w| !w.is_empty() && *w != NOT_RUNNING), |d, why| {
@@ -620,7 +620,7 @@ impl Render for Terminal {
                         .px(px(18.))
                         .pb(px(12.))
                         .gap(px(12.))
-                        .child(div().flex_1().text_size(px(13.)).text_color(p.text_secondary).child(why))
+                        .child(div().flex_1().text_size(pt(13.)).text_color(p.text_secondary).child(why))
                         .when(self.source == Source::Shell, |d| {
                             d.child(
                                 button("again", Some(L::RotateCw), t("Neue Sitzung"), Kind::Primary, true, &p)

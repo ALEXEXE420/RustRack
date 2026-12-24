@@ -4,7 +4,7 @@ use crate::app::App;
 use crate::lang::{Lang, t};
 use crate::look::{self, GLASS_DEFAULT, Look, Material, MenuMaterial, Mode};
 use crate::menu::dropdown;
-use crate::theme::Palette;
+use crate::theme::{Palette, pt};
 use crate::widgets::{Kind, button, card, switch, title};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -52,8 +52,8 @@ fn row(name: &'static str, about: Option<&'static str>, control: impl IntoElemen
                 .flex_1()
                 .min_w_0()
                 .gap(px(2.))
-                .child(div().text_size(px(13.)).child(name))
-                .children(about.map(|a| div().text_size(px(12.)).text_color(p.text_secondary).child(a))),
+                .child(div().text_size(pt(13.)).child(name))
+                .children(about.map(|a| div().text_size(pt(12.)).text_color(p.text_secondary).child(a))),
         )
         .child(control)
 }
@@ -226,7 +226,7 @@ impl App {
                 let control = h_flex()
                     .gap(px(10.))
                     .child(self.slider(i, l.glass[i], p, cx))
-                    .child(div().w(px(28.)).flex_shrink_0().text_right().text_size(px(12.5)).text_color(p.text_secondary).child(l.glass[i].to_string()));
+                    .child(div().w(px(28.)).flex_shrink_0().text_right().text_size(pt(12.5)).text_color(p.text_secondary).child(l.glass[i].to_string()));
                 row(name, Some(about), control, p)
             })
             .collect();
