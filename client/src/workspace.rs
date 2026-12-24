@@ -16,6 +16,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use rustrack_shared::Snapshot;
 use rustrack_shared::rights::Screen;
+use std::path::PathBuf;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
@@ -85,6 +86,22 @@ impl Workspace {
             }
             Some(_) => None,
         }
+    }
+
+    /// Zeigt die Dateien und fragt dort, wohin mit diesen; `false`, wenn der Account keine Dateien sehen darf.
+    pub fn offer(&mut self, files: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.link.rights().files {
+            return false;
+        }
+        self.open(Tab::Files, window, cx);
+        if let Some(f) = &self.files {
+            f.update(cx, |f, cx| f.offer(files, cx));
+        }
+        true
+    }
+
+    pub fn working(&self, cx: &App) -> bool {
+        self.files.as_ref().is_some_and(|f| f.read(cx).working())
     }
 
     fn open(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {

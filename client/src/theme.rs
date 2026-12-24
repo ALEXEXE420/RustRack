@@ -47,6 +47,10 @@ impl Palette {
         let look = look::get();
         let dark = cx.theme().mode.is_dark();
         let mut p = Palette::solid(cx);
+        if crate::dock::docked() {
+            (p.window_bg.a, p.content_bg.a) = (0., 0.);
+            return p;
+        }
         if look.mode == Mode::Black {
             return p;
         }

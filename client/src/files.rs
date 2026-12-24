@@ -105,6 +105,8 @@ pub struct Files {
     request: u64,
     prompt: Option<Prompt>,
     transfer: Option<Transfer>,
+    /// Aus Rusty-Files geschickt; der Nutzer sucht noch den Ordner aus
+    offer: Vec<PathBuf>,
     /// Läuft gerade etwas auf dem Server (Kopieren, Entpacken …), steht hier, was
     busy: Option<SharedString>,
     error: Option<SharedString>,
@@ -120,6 +122,14 @@ pub struct Files {
 fn valid_name(e: &Entity<InputState>, cx: &App) -> Option<String> {
     let n = e.read(cx).value().trim().to_string();
     (!n.is_empty() && n != "." && n != ".." && !n.contains('/')).then_some(n)
+}
+
+/// Wie die ausgesuchten Dateien in einem Satz heißen
+pub fn names(files: &[PathBuf]) -> String {
+    match files {
+        [one] => tf!("„{}“", one.file_name().unwrap_or_default().to_string_lossy()),
+        all => tf!("{} Einträge", all.len()),
+    }
 }
 
 impl Files {
@@ -143,6 +153,7 @@ impl Files {
             request: 0,
             prompt: None,
             transfer: None,
+            offer: vec![],
             busy: None,
             error: None,
             clip: None,
@@ -156,6 +167,37 @@ impl Files {
         this.open(".".into(), window, cx);
         this.load_disks(window, cx);
         this
+    }
+
+    /// Diese Dateien von diesem PC sollen her. Wohin, bestätigt der Nutzer im passenden Ordner.
+    pub fn offer(&mut self, files: Vec<PathBuf>, cx: &mut Context<Self>) {
+        self.offer = files;
+        cx.notify();
+    }
+
+    /// Überträgt oder ändert hier gerade etwas?
+    pub fn working(&self) -> bool {
+        self.transfer.is_some() || self.busy.is_some()
+    }
+
+    fn offer_view(&self, p: &Palette, cx: &mut Context<Self>) -> Option<Div> {
+        if self.offer.is_empty() {
+            return None;
+        }
+        let what = names(&self.offer);
+        // Vor der ersten Antwort des Servers steht der Ordner noch nicht fest
+        let free = !self.working() && !self.loading;
+        Some(
+            notice(L::Upload, p.accent, tf!("{} hochladen: Öffne den Zielordner und klicke auf „Hierher hochladen“.", what), p)
+                .items_center()
+                .child(button("offer-yes", Some(L::Upload), t("Hierher hochladen"), Kind::Primary, free, p).when(free, |d| {
+                    d.on_click(cx.listener(|this, _, window, cx| this.upload(this.offer.clone(), false, window, cx)))
+                }))
+                .child(button("offer-no", None, t("Abbrechen"), Kind::Plain, true, p).on_click(cx.listener(|this, _, _, cx| {
+                    this.offer.clear();
+                    cx.notify();
+                }))),
+        )
     }
 
     fn open(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -272,6 +314,9 @@ impl Files {
         }
         let to = self.path.clone();
         if sure {
+            if files == self.offer {
+                self.offer.clear();
+            }
             let p = self.begin(true, cx);
             self.job(None, None, |l| async move {
                 let paths: Vec<String> = files.iter().filter_map(|f| Some(join(&to, f.file_name()?.to_str()?))).collect();
@@ -1054,6 +1099,7 @@ impl Render for Files {
             }))
         });
         let prompt = self.prompt.as_ref().map(|q| self.prompt_view(q, &p, cx));
+        let offer = self.offer_view(&p, cx);
         let transfer = self.transfer.as_ref().map(|t| self.transfer_view(t, &p, cx));
         let storage = self.storage_view(&p, cx);
         let dialog = self.move_to.as_ref().map(|m| self.move_view(m, &p, cx));
@@ -1097,6 +1143,7 @@ impl Render for Files {
             .children(storage)
             .child(bar)
             .child(actions)
+            .children(offer)
             .children(prompt)
             .children(error)
             .children(transfer)

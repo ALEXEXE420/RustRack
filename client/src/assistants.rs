@@ -124,6 +124,32 @@ fn entry(style: Style, exe: &str) -> Value {
     }
 }
 
+/// Als Add-on liegt jede Version in einem eigenen Ordner. Was der Nutzer mit einer früheren verbunden hat, zieht hier nach.
+pub fn follow_addon() {
+    let (Some(dir), exe) = (crate::update::addon_dir(), exe()) else { return };
+    for a in find().0.into_iter().filter(|a| a.state == State::Stale) {
+        let old = read(&a.file).ok().flatten().and_then(|text| command_in(&text, a.style));
+        if old.is_some_and(|old| earlier_version(&old, &exe, &dir))
+            && let Err(e) = a.set(true)
+        {
+            eprintln!("{}: {e:#}", a.name);
+        }
+    }
+}
+
+/// Das eingetragene Programm
+fn command_in(text: &str, style: Style) -> Option<String> {
+    match style {
+        Style::Codex | Style::Grok => Some(text.parse::<DocumentMut>().ok()?.get("mcp_servers")?.get(NAME)?.get("command")?.as_str()?.to_string()),
+        _ => Some(serde_json::from_str::<Value>(text).ok()?["mcpServers"][NAME]["command"].as_str()?.to_string()),
+    }
+}
+
+/// `…\rustrack\0.8.0\rustrack.exe` neben `…\rustrack\0.8.1\rustrack.exe`
+fn earlier_version(old: &str, new: &str, dir: &Path) -> bool {
+    old != new && Path::new(old).parent().and_then(Path::parent) == Some(dir)
+}
+
 /// Eintrag für Programme, die RustRack nicht kennt
 pub fn snippet() -> String {
     serde_json::to_string_pretty(&json!({"mcpServers": {NAME: entry(Style::Json, &exe())}})).unwrap_or_default()
@@ -283,6 +309,18 @@ fn dunce(file: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_another_version_of_the_add_on_is_followed() {
+        let dir = Path::new(r"C:\a\rustyfiles-addons\rustrack");
+        let new = r"C:\a\rustyfiles-addons\rustrack\0.8.1\rustrack.exe";
+        assert!(earlier_version(r"C:\a\rustyfiles-addons\rustrack\0.8.0\rustrack.exe", new, dir));
+        assert!(!earlier_version(new, new, dir));
+        assert!(!earlier_version(r"D:\RustRack.exe", new, dir));
+        for style in ALL {
+            assert_eq!(command_in(&changed("", style, Some(EXE)).unwrap(), style).as_deref(), Some(EXE), "{style:?}");
+        }
+    }
 
     const EXE: &str = r"C:\Pro gramme\RustRack.exe";
     const ALL: [Style; 5] = [Style::Json, Style::ClaudeCode, Style::Copilot, Style::Codex, Style::Grok];

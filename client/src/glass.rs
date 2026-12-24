@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 #[cfg(windows)]
-fn hwnd_of(window: &Window) -> isize {
+pub fn hwnd_of(window: &Window) -> isize {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     match HasWindowHandle::window_handle(window).map(|h| h.as_raw()) {
         Ok(RawWindowHandle::Win32(h)) => h.hwnd.get(),
@@ -15,7 +15,7 @@ fn hwnd_of(window: &Window) -> isize {
 }
 
 #[cfg(not(windows))]
-fn hwnd_of(_: &Window) -> isize {
+pub fn hwnd_of(_: &Window) -> isize {
     0
 }
 
@@ -86,7 +86,9 @@ impl Glass {
     pub fn sync(&mut self, dark: bool, window: &Window) {
         set_dark_mode(self.hwnd, dark);
         let look = look::get();
-        if look.wants_glass() {
+        // Eingebettet scheint die Fläche von Rusty-Files durch, mit deren Material
+        let docked = crate::dock::docked();
+        if look.wants_glass() && !docked {
             match self.state {
                 State::Waiting(_) | State::Shown => {
                     #[cfg(windows)]
@@ -103,7 +105,7 @@ impl Glass {
             }
             self.detach();
         }
-        self.dress(look.window_material(), window);
+        self.dress(if docked { WindowBackgroundAppearance::Transparent } else { look.window_material() }, window);
     }
 
     fn dress(&mut self, material: WindowBackgroundAppearance, window: &Window) {

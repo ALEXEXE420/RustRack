@@ -176,6 +176,20 @@ Webseiten im Browser gehen nicht: Der Assistent muss auf dem PC laufen, denn er 
 Er arbeitet nur, solange das Fenster offen ist, hat die Rechte des angemeldeten Accounts und sieht kein Passwort. Jede Änderung fragt im Fenster nach. Lesen geht ohne
 Rückfrage, auch Dateien, die der Account lesen darf.
 
+## In Rusty-Files
+
+RustRack kann als Add-on in [Rusty-Files](https://github.com/gelenmedya/rustyfiles) sitzen: ein Eintrag in der Seitenleiste
+unter „Cloud und Linux“, RustRack rechts im Fenster, und im Rechtsklick-Menü „Auf Server hochladen“ mit den eigenen Servern.
+Nach der Wahl des Servers öffnen sich seine Ordner; hochgeladen wird erst mit „Hierher hochladen“. Rusty-Files braucht dafür
+eine passende Änderung, die es dort noch nicht gibt.
+
+- RustRack bleibt ein eigenes Programm. Rusty-Files startet es mit `--docked` und legt das Fenster ohne Rahmen über seine
+  Seite (`client/src/dock.rs`). Der Knopf neben „Server“ macht wieder ein eigenes Fenster daraus.
+- Beide reden über eine Named Pipe, die nur derselbe Windows-User öffnen darf. Darüber gehen Servernamen und Dateipfade,
+  keine Passwörter.
+- Endet Rusty-Files, endet das eingebettete RustRack mit. Läuft noch eine Übertragung, bleibt es als eigenes Fenster offen.
+- Als Add-on wird RustRack von Rusty-Files aktualisiert, die eigene Update-Suche ist dann aus.
+
 ## Updates veröffentlichen
 
 `tools\release.ps1 -Repo besitzer/name` trägt das Repo ein und legt den Signierschlüssel an, `tools\release.ps1 -Publish`

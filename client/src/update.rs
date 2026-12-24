@@ -10,14 +10,24 @@ use std::time::Duration;
 /// Zwei Zeilen: „repo=besitzer/name“ und „key=…“ (öffentlicher Schlüssel, hex). Legt tools/release.ps1 an.
 const CONFIG: &str = include_str!("../update.conf");
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// Damit startet sich das Programm nach einem Update neu.
+pub const RESTART: &str = "--nach-update";
 const MAX: u64 = 300 * 1024 * 1024;
 
 pub fn setting(name: &str) -> Option<&'static str> {
     CONFIG.lines().filter_map(|l| l.split_once('=')).find(|(k, _)| *k == name).map(|(_, v)| v.trim()).filter(|v| !v.is_empty())
 }
 
+/// Liegt dieses Programm im Add-on-Ordner von Rusty-Files (`…\rustrack\<Version>\rustrack.exe`)? Dann gehört es dem Add-on-Store:
+/// `installed.json` nennt die Version, ein eigenes Update würde ihr widersprechen.
+pub fn addon_dir() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?.parent()?;
+    (dir.file_name()? == "rustrack" && dir.join("installed.json").is_file()).then(|| dir.to_path_buf())
+}
+
 pub fn configured() -> bool {
-    setting("repo").is_some() && setting("key").is_some()
+    setting("repo").is_some() && setting("key").is_some() && addon_dir().is_none()
 }
 
 pub fn asset() -> String {

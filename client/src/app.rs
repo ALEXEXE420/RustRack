@@ -4,6 +4,7 @@ use crate::lang::{t, tr};
 use crate::tf;
 use crate::connect::{AgentState, Choice, Cmd, Connection, Target, Update};
 use crate::glass::{self, Glass};
+use crate::dock::{self, Msg, Place, Wish};
 use crate::look;
 use crate::store::{self, Mode, Server, Store};
 use crate::assistants::{self, Assistant};
@@ -22,6 +23,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::collections::{HashMap, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -92,11 +94,20 @@ pub struct App {
     /// Zählt Änderungen am Aussehen, damit nur die letzte gespeichert wird
     pub look_changes: u64,
     pub sliders: [FocusHandle; 5],
+    /// Von Rusty-Files gestartet: Geht das zu, geht RustRack mit
+    guest: bool,
+    /// Die Verbindung, auf deren Wunsch das Fenster eingebettet ist
+    host: Option<u64>,
+    /// Dateien aus Rusty-Files für diesen Server, solange er noch nicht verbunden ist
+    pending: Option<(String, Vec<PathBuf>)>,
     _subs: Vec<Subscription>,
 }
 
 /// Der gewählte Modus, bei „Wie Windows“ der von Windows
 fn is_dark(window: &Window) -> bool {
+    if dock::docked() {
+        return dock::dark();
+    }
     match look::get().mode {
         look::Mode::Light => false,
         look::Mode::Dark | look::Mode::Black => true,
@@ -119,7 +130,7 @@ fn apply_component_theme(dark: bool, black: bool, cx: &mut gpui_kit::App) {
 }
 
 impl App {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(guest: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (store, message) = match Store::load() {
             Ok(s) => (s, None),
             Err(e) => (Store::default(), Some(SharedString::from(tf!("{}. Änderungen werden nicht gespeichert.", format!("{e:#}"))))),
@@ -180,9 +191,13 @@ impl App {
             theme: None,
             look_changes: 0,
             sliders: std::array::from_fn(|_| cx.focus_handle()),
+            guest,
+            host: None,
+            pending: None,
             store,
             _subs: subs,
         };
+        app.start_dock(window, cx);
         app.apply_look(window, cx);
         if let Some(first) = app.store.servers.first().map(|s| s.id.clone()) {
             app.select(first, window, cx);
@@ -191,6 +206,101 @@ impl App {
             app.start_mcp(window, cx);
         }
         app
+    }
+
+    fn start_dock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Eingebettet hat das Fenster kein eigenes Schließen, auch nicht über Alt+F4: Die Verbindungen wären sonst weg
+        window.on_window_should_close(cx, |_, _| !dock::docked());
+        dock::go(if self.guest { Place::Hidden } else { Place::Own }, window);
+        dock::set_servers(&self.store.servers);
+        let mut msgs = dock::serve();
+        cx.spawn_in(window, async move |this, cx| {
+            while let Some((from, m)) = msgs.next().await {
+                if this.update_in(cx, |app, window, cx| app.on_dock(from, m, window, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        if self.guest {
+            // Meldet sich niemand, bliebe das Programm sonst unsichtbar liegen
+            cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor().timer(Duration::from_secs(30)).await;
+                let _ = this.update_in(cx, |app, _, cx| {
+                    if app.host.is_none() && dock::docked() {
+                        cx.quit();
+                    }
+                });
+            })
+            .detach();
+        }
+    }
+
+    fn on_dock(&mut self, from: u64, m: Msg, window: &mut Window, cx: &mut Context<Self>) {
+        match m {
+            Msg::Wish(Wish::Dock { dark, take }) => {
+                if !dock::docked() && !take {
+                    return;
+                }
+                self.host = Some(from);
+                dock::set_dark(dark);
+                dock::go(Place::Docked, window);
+                self.apply_look(window, cx);
+            }
+            Msg::Wish(Wish::Hide) => {
+                if dock::docked() && self.host == Some(from) {
+                    menu::close(cx);
+                    dock::go(Place::Hidden, window);
+                }
+            }
+            Msg::Wish(Wish::Own) => self.undock(window, cx),
+            Msg::Wish(Wish::Upload { server, files }) => {
+                if self.store.servers.iter().any(|s| s.id == server) && !files.is_empty() {
+                    self.pending = Some((server.clone(), files));
+                    self.select(server.clone(), window, cx);
+                    self.hand_over(window, cx);
+                    // Mit gespeicherter Anmeldung geht es ohne weiteren Klick bis zum Ordner
+                    let ready = self.has_saved_secret || self.server().is_some_and(|s| !s.key_path.is_empty());
+                    if self.pending.is_some() && ready && !self.sessions.contains_key(&server) {
+                        self.connect(window, cx);
+                    }
+                }
+            }
+            Msg::Gone if self.host == Some(from) => {
+                self.host = None;
+                if !dock::docked() {
+                    return;
+                }
+                let working = self.sessions.values().any(|s| matches!(&s.phase, Phase::Ready(w) if w.read(cx).working(cx)));
+                if self.guest && !working {
+                    look::save();
+                    cx.quit();
+                } else {
+                    self.undock(window, cx);
+                }
+            }
+            Msg::Gone => {}
+        }
+    }
+
+    /// Als eigenes Fenster nach vorn
+    fn undock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        menu::close(cx);
+        dock::go(Place::Own, window);
+        self.apply_look(window, cx);
+        window.activate_window();
+    }
+
+    /// Gibt wartende Dateien weiter, sobald ihr Server verbunden ist.
+    fn hand_over(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((id, _)) = &self.pending else { return };
+        let Some(Session { phase: Phase::Ready(w), .. }) = self.sessions.get(id) else { return };
+        let (w, (id, files)) = (w.clone(), self.pending.take().expect("eben geprüft"));
+        if !w.update(cx, |w, cx| w.offer(files, window, cx)) {
+            let name = self.store.servers.iter().find(|s| s.id == id).map(|s| s.name.clone()).unwrap_or_default();
+            self.message = Some(tf!("Auf „{}“ darfst du keine Dateien hochladen.", name).into());
+        }
+        cx.notify();
     }
 
     /// Bringt Farben, Fenster und Glas auf den Stand der Einstellungen.
@@ -212,6 +322,10 @@ impl App {
             while let Some(q) = questions.next().await {
                 let r = this.update_in(cx, |app, window, cx| {
                     app.questions.push_back(q);
+                    // In Rusty-Files gerade nicht zu sehen: Die Frage bliebe sonst unbemerkt
+                    if dock::place() == Place::Hidden {
+                        app.undock(window, cx);
+                    }
                     window.activate_window();
                     cx.notify();
                 });
@@ -287,7 +401,7 @@ impl App {
         let job = cx.background_spawn(async move { update::install(&r) });
         cx.spawn_in(window, async move |this, cx| {
             let r = job.await;
-            let _ = this.update_in(cx, |app, _, cx| match r.and_then(|exe| Ok(std::process::Command::new(exe).spawn()?)) {
+            let _ = this.update_in(cx, |app, _, cx| match r.and_then(|exe| Ok(std::process::Command::new(exe).arg(update::RESTART).spawn()?)) {
                 Ok(_) => cx.quit(),
                 Err(e) => {
                     app.update = UpdateState::Failed(format!("{e:#}").into());
@@ -305,6 +419,7 @@ impl App {
     }
 
     fn save(&mut self) {
+        dock::set_servers(&self.store.servers);
         if self.store_broken {
             return;
         }
@@ -522,6 +637,7 @@ impl App {
                     }
                     self.save();
                 }
+                self.hand_over(window, cx);
             }
             // Die Taskansicht zeichnet sich selbst neu
             Update::Snapshot(snap) => {
@@ -643,6 +759,10 @@ impl App {
                     .pl(px(12.))
                     .justify_between()
                     .child(div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(p.text_tertiary).child(t("Server")))
+                    .child(div().flex_1())
+                    .when(dock::docked(), |d| {
+                        d.child(icon_button("undock", L::PictureInPicture2, p).on_click(cx.listener(|this, _, window, cx| this.undock(window, cx))))
+                    })
                     .child(icon_button("add", L::Plus, p).on_click(cx.listener(|this, _, window, cx| {
                         glass::clear_lens(window);
                         this.open_form(None, window, cx);
@@ -754,6 +874,7 @@ impl App {
             })))
             .when(self.store.mcp, |d| d.child(self.assistants_view(p, cx)));
         let state: SharedString = match &self.update {
+            _ if update::addon_dir().is_some() => t("Updates für dieses Add-on kommen über Rusty-Files: Einstellungen › Add-ons.").into(),
             _ if !update::configured() => t("Für Updates ist noch kein GitHub-Repo eingetragen.").into(),
             UpdateState::Idle(text) => text.as_ref().map(|s| tr(s).into()).unwrap_or_default(),
             UpdateState::Checking => t("Es wird nach Updates gesucht …").into(),
@@ -919,7 +1040,15 @@ impl App {
                 this.confirm_delete = true;
                 cx.notify();
             })));
-        let base = card(p).child(head).children(self.errors.get(&s.id).cloned().map(|e| notice(L::TriangleAlert, p.danger, tr(&e), p)));
+        let waiting = self.pending.as_ref().filter(|(id, _)| *id == s.id).map(|(_, files)| {
+            notice(L::Upload, p.accent, tf!("Zum Hochladen ausgewählt: {}. Nach dem Anmelden suchst du den Zielordner aus.", crate::files::names(files)), p)
+                .items_center()
+                .child(button("pending-no", None, t("Abbrechen"), Kind::Plain, true, p).on_click(cx.listener(|this, _, _, cx| {
+                    this.pending = None;
+                    cx.notify();
+                })))
+        });
+        let base = card(p).child(head).children(waiting).children(self.errors.get(&s.id).cloned().map(|e| notice(L::TriangleAlert, p.danger, tr(&e), p)));
         if self.confirm_delete {
             return base.child(notice(L::Trash, p.danger, t("Diesen Server aus der Liste entfernen? Auf dem Server selbst ändert sich nichts."), p)).child(
                 h_flex()
@@ -1126,14 +1255,14 @@ impl Render for App {
             .text_color(p.text)
             // Sonst schließt sich ein Menü selbst, aber nur, wenn es einmal im Vordergrund war
             .capture_any_mouse_down(|_, _, cx| menu::close(cx))
-            .child(
+            .when(!dock::docked(), |d| d.child(
                 TitleBar::new().bg(transparent_black()).border_b_0().child(
                     h_flex()
                         .gap(px(8.))
                         .child(Icon::new(L::Server).size(px(15.)).text_color(p.accent))
                         .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).child("RustRack")),
                 ),
-            )
+            ))
             .child(
                 h_flex().flex_1().min_h_0().items_stretch().child(sidebar).child(
                     v_flex()

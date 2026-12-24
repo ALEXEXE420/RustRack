@@ -344,14 +344,20 @@ pub fn serve() -> (Serving, UnboundedReceiver<Question>) {
     (Serving(task), questions)
 }
 
+/// `RUSTRACK_MCP_SUFFIX` trennt ein Testprogramm vom echten.
+#[cfg(windows)]
+pub fn pipe_name(what: &str) -> String {
+    let user: String = std::env::var("USERNAME").unwrap_or_default().chars().map(|c| if c.is_alphanumeric() { c } else { '_' }).collect();
+    format!(r"\\.\pipe\rustrack-{what}-{user}{}", std::env::var("RUSTRACK_MCP_SUFFIX").unwrap_or_default())
+}
+
 #[cfg(windows)]
 mod channel {
     use std::sync::Mutex;
     use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeClient, NamedPipeServer, ServerOptions};
 
     fn name() -> String {
-        let user: String = std::env::var("USERNAME").unwrap_or_default().chars().map(|c| if c.is_alphanumeric() { c } else { '_' }).collect();
-        format!(r"\\.\pipe\rustrack-mcp-{user}{}", std::env::var("RUSTRACK_MCP_SUFFIX").unwrap_or_default())
+        super::pipe_name("mcp")
     }
 
     static NEXT: Mutex<Option<NamedPipeServer>> = Mutex::new(None);

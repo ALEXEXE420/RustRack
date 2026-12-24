@@ -580,4 +580,9 @@ pub const EN: &[(&str, &str)] = &[
     ("Ein Teil der Aufzeichnung fehlt: Die Datei wurde gelöscht oder ist zu schnell gewachsen.", "Part of the recording is missing: The file was deleted or grew too fast."),
     ("{} Ereignisse gingen verloren, weil zu viele auf einmal kamen.", "{} events were lost because too many came at once."),
     ("Hintergrunddienst", "Background service"),
+    ("{} hochladen: Öffne den Zielordner und klicke auf „Hierher hochladen“.", "Upload {}: Open the target folder and click “Upload here”."),
+    ("Hierher hochladen", "Upload here"),
+    ("Zum Hochladen ausgewählt: {}. Nach dem Anmelden suchst du den Zielordner aus.", "Selected for upload: {}. After signing in, you choose the target folder."),
+    ("Auf „{}“ darfst du keine Dateien hochladen.", "You are not allowed to upload files to “{}”."),
+    ("Updates für dieses Add-on kommen über Rusty-Files: Einstellungen › Add-ons.", "Updates for this add-on come from rustyfiles: Settings › Add-ons."),
 ];
