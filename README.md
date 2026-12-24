@@ -187,6 +187,8 @@ eine passende Änderung, die es dort noch nicht gibt.
   Seite (`client/src/dock.rs`). Der Knopf neben „Server“ macht wieder ein eigenes Fenster daraus.
 - Beide reden über eine Named Pipe, die nur derselbe Windows-User öffnen darf. Darüber gehen Servernamen und Dateipfade,
   keine Passwörter.
+- Eingebettet gelten Modus, Sprache und Menü-Material von Rusty-Files, die eigenen Einstellungen dazu sind dann ausgeblendet.
+  Im eigenen Fenster gelten wieder die von RustRack.
 - Endet Rusty-Files, endet das eingebettete RustRack mit. Läuft noch eine Übertragung, bleibt es als eigenes Fenster offen.
 - Als Add-on wird RustRack von Rusty-Files aktualisiert, die eigene Update-Suche ist dann aus.
 

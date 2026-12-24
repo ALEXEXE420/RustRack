@@ -68,23 +68,19 @@ const DEFAULT: Look = Look {
 };
 
 static LOOK: RwLock<Look> = RwLock::new(DEFAULT);
+/// Das Aussehen von Rusty-Files, solange RustRack dort eingebettet ist. In die Datei kommt es nie.
+static HOST: RwLock<Option<Look>> = RwLock::new(None);
 /// Geändert, aber noch nicht in der Datei
 static UNSAVED: AtomicBool = AtomicBool::new(false);
 
+impl<'de> Deserialize<'de> for Look {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Look, D::Error> {
+        Ok(Look::read(&serde_json::Value::deserialize(d)?))
+    }
+}
+
 fn parse(text: &[u8]) -> Look {
-    fn get<T: DeserializeOwned>(v: &serde_json::Value, key: &str, default: T) -> T {
-        v.get(key).and_then(|v| T::deserialize(v).ok()).unwrap_or(default)
-    }
-    let v: serde_json::Value = serde_json::from_slice(text).unwrap_or_default();
-    Look {
-        mode: get(&v, "mode", DEFAULT.mode),
-        material: get(&v, "material", DEFAULT.material),
-        menu: get(&v, "menu", DEFAULT.menu),
-        glass: get(&v, "glass", DEFAULT.glass).map(|n: u8| n.min(100)),
-        flat_maximized: get(&v, "flat_maximized", DEFAULT.flat_maximized),
-        freeze_behind: get(&v, "freeze_behind", DEFAULT.freeze_behind),
-        lang: get(&v, "lang", DEFAULT.lang),
-    }
+    Look::read(&serde_json::from_slice(text).unwrap_or_default())
 }
 
 /// Einmal beim Start
@@ -95,8 +91,19 @@ pub fn load() {
     apply(&l);
 }
 
+/// Was gerade gilt
 pub fn get() -> Look {
+    HOST.read().unwrap().unwrap_or_else(own)
+}
+
+fn own() -> Look {
     *LOOK.read().unwrap()
+}
+
+/// Eingebettet gilt das Aussehen von Rusty-Files, mit `None` wieder das eigene.
+pub fn set_host(l: Option<Look>) {
+    *HOST.write().unwrap() = l;
+    apply(&get());
 }
 
 /// Gilt sofort; in die Datei kommt es mit [`save`].
@@ -114,7 +121,7 @@ pub fn save() {
         let dir = crate::store::dir()?;
         std::fs::create_dir_all(&dir)?;
         let tmp = dir.join("look.json.neu");
-        std::fs::write(&tmp, serde_json::to_vec_pretty(&get())?)?;
+        std::fs::write(&tmp, serde_json::to_vec_pretty(&own())?)?;
         Ok(std::fs::rename(&tmp, dir.join("look.json"))?)
     };
     if let Err(e) = write() {
@@ -158,6 +165,21 @@ pub fn materials() -> bool {
 }
 
 impl Look {
+    fn read(v: &serde_json::Value) -> Look {
+        fn get<T: DeserializeOwned>(v: &serde_json::Value, key: &str, default: T) -> T {
+            v.get(key).and_then(|v| T::deserialize(v).ok()).unwrap_or(default)
+        }
+        Look {
+            mode: get(v, "mode", DEFAULT.mode),
+            material: get(v, "material", DEFAULT.material),
+            menu: get(v, "menu", DEFAULT.menu),
+            glass: get(v, "glass", DEFAULT.glass).map(|n: u8| n.min(100)),
+            flat_maximized: get(v, "flat_maximized", DEFAULT.flat_maximized),
+            freeze_behind: get(v, "freeze_behind", DEFAULT.freeze_behind),
+            lang: get(v, "lang", DEFAULT.lang),
+        }
+    }
+
     pub fn wants_glass(&self) -> bool {
         cfg!(windows) && self.material == Material::Glass && self.mode != Mode::Black
     }

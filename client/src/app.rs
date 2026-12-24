@@ -105,9 +105,6 @@ pub struct App {
 
 /// Der gewählte Modus, bei „Wie Windows“ der von Windows
 fn is_dark(window: &Window) -> bool {
-    if dock::docked() {
-        return dock::dark();
-    }
     match look::get().mode {
         look::Mode::Light => false,
         look::Mode::Dark | look::Mode::Black => true,
@@ -238,12 +235,12 @@ impl App {
 
     fn on_dock(&mut self, from: u64, m: Msg, window: &mut Window, cx: &mut Context<Self>) {
         match m {
-            Msg::Wish(Wish::Dock { dark, take }) => {
+            Msg::Wish(Wish::Dock { look, take }) => {
                 if !dock::docked() && !take {
                     return;
                 }
                 self.host = Some(from);
-                dock::set_dark(dark);
+                look::set_host(Some(look));
                 dock::go(Place::Docked, window);
                 self.apply_look(window, cx);
             }
@@ -287,6 +284,7 @@ impl App {
     fn undock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         menu::close(cx);
         dock::go(Place::Own, window);
+        look::set_host(None);
         self.apply_look(window, cx);
         window.activate_window();
     }
@@ -903,7 +901,12 @@ impl App {
                     ),
                 }))
             });
-        v_flex().gap(px(16.)).child(self.look_view(p, cx)).children(self.glass_view(p, cx)).child(mcp).child(updates)
+        v_flex()
+            .gap(px(16.))
+            // Eingebettet bestimmt Rusty-Files das Aussehen und die Sprache
+            .when(!dock::docked(), |d| d.child(self.look_view(p, cx)).children(self.glass_view(p, cx)))
+            .child(mcp)
+            .child(updates)
     }
 
     /// Rückfrage des Assistenten; liegt über allem, bis sie beantwortet ist.
