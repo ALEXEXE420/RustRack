@@ -3,7 +3,7 @@
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -43,6 +43,9 @@ pub struct Store {
     /// KI-Assistenten dürfen sich mit dem Fenster verbinden
     #[serde(default)]
     pub mcp: bool,
+    /// Was sie ohne Nachfrage tun dürfen
+    #[serde(default)]
+    pub mcp_free: BTreeSet<crate::mcp::Kind>,
     /// Updates ohne Nachfrage einspielen
     #[serde(default)]
     pub auto_update: bool,

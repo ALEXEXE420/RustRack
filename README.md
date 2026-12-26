@@ -173,8 +173,9 @@ trägt sich dabei in deren Einstellungen ein (Claude Code, Claude Desktop, ChatG
 Copilot, Cursor, Windsurf, LM Studio) und legt eine Sicherung daneben. Für andere Programme zeigt die Seite den Eintrag zum Kopieren.
 Webseiten im Browser gehen nicht: Der Assistent muss auf dem PC laufen, denn er startet `RustRack.exe --mcp`.
 
-Er arbeitet nur, solange das Fenster offen ist, hat die Rechte des angemeldeten Accounts und sieht kein Passwort. Jede Änderung fragt im Fenster nach. Lesen geht ohne
-Rückfrage, auch Dateien, die der Account lesen darf.
+Er arbeitet nur, solange das Fenster offen ist, hat die Rechte des angemeldeten Accounts und sieht kein Passwort. Jede Änderung fragt im Fenster nach, bis du ihre
+Art unter „Ohne Nachfrage erlauben“ freigibst (Befehle, Schreiben, Löschen, Dienste, Prozesse). Lesen geht ohne Rückfrage, auch
+Dateien, die der Account lesen darf.
 
 ## In Rusty-Files
 

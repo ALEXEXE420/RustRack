@@ -2,7 +2,8 @@
 //!
 //! Der Assistent startet `RustRack --mcp`. Dieser kleine Prozess reicht Aufrufe nur weiter: an das offene RustRack-Fenster, über einen
 //! Kanal, den nur derselbe Benutzer erreicht. Die Anmeldungen bleiben so im Fenster, der Assistent sieht nie ein Passwort. Er hat
-//! genau die Rechte des angemeldeten Accounts, und alles, was etwas verändert, muss der Nutzer im Fenster erlauben.
+//! genau die Rechte des angemeldeten Accounts, und alles, was etwas verändert, muss der Nutzer im Fenster erlauben: jedes Mal oder
+//! je Art der Aktion ein für alle Mal in den Einstellungen.
 
 use crate::format;
 use crate::lang::t;
@@ -16,7 +17,7 @@ use rmcp::model::{Implementation, ServerCapabilities, ServerConfig};
 use rmcp::{ServerHandler, ServiceExt, schemars, tool, tool_handler, tool_router};
 use rustrack_shared::services::Action;
 use rustrack_shared::{Op, Reply, SignalKind};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::pin::Pin;
 use std::sync::{LazyLock, Mutex};
 use std::task::{Context, Poll};
@@ -37,6 +38,20 @@ pub struct Question {
 
 /// Verbundene Server nach Anzeigenamen; das Fenster hält sie aktuell.
 pub static SERVERS: LazyLock<Mutex<BTreeMap<String, Link>>> = LazyLock::new(Mutex::default);
+
+/// Arten von Aktionen, die etwas verändern
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    Command,
+    Write,
+    Delete,
+    Service,
+    Process,
+}
+
+/// Was der Nutzer in den Einstellungen ohne Nachfrage erlaubt hat; das Fenster hält es aktuell.
+pub static FREE: Mutex<BTreeSet<Kind>> = Mutex::new(BTreeSet::new());
 
 /// Ob dieser Prozess das Fenster ist und nicht nur vermittelt
 static IN_WINDOW: Mutex<bool> = Mutex::new(false);
@@ -139,7 +154,10 @@ fn visible(s: &str, max: usize) -> String {
 }
 
 impl Mcp {
-    async fn confirm(&self, stop: &CancellationToken, text: String) -> Result<(), String> {
+    async fn confirm(&self, kind: Kind, stop: &CancellationToken, text: String) -> Result<(), String> {
+        if FREE.lock().unwrap().contains(&kind) {
+            return Ok(());
+        }
         let (answer, rx) = oneshot::channel();
         let _ = self.ask.unbounded_send(Question { text, answer });
         // Ist niemand mehr da, der auf das Ergebnis wartet, darf auch ein spätes „Erlauben“ nichts mehr auslösen
@@ -191,12 +209,12 @@ impl Mcp {
         Ok(format!("PID\tUser\tCPU\tRAM\tName\tBefehl\n{}", rows.collect::<Vec<_>>().join("\n")))
     }
 
-    #[tool(description = "Beendet einen Prozess. Der Nutzer muss das bestätigen.", annotations(destructive_hint = true))]
+    #[tool(description = "Beendet einen Prozess. RustRack fragt den Nutzer, wenn er das nicht freigegeben hat.", annotations(destructive_hint = true))]
     async fn prozess_beenden(&self, stop: CancellationToken, Parameters(a): Parameters<KillArg>) -> Out {
         let l = link(&a.server)?;
         let p = l.last().and_then(|s| s.procs.into_iter().find(|p| p.pid == a.pid)).ok_or("Diesen Prozess gibt es nicht.")?;
         let how = if a.sofort { "sofort beenden" } else { "beenden" };
-        self.confirm(&stop, tf!("{}: Prozess „{}“ (PID {}, User {}) {}", a.server, visible(&p.name, 60), p.pid, p.user, t(how))).await?;
+        self.confirm(Kind::Process, &stop, tf!("{}: Prozess „{}“ (PID {}, User {}) {}", a.server, visible(&p.name, 60), p.pid, p.user, t(how))).await?;
         let signal = if a.sofort { SignalKind::Kill } else { SignalKind::Terminate };
         done(l.ask(Op::Signal { pid: p.pid, start: p.start, signal }).await)
     }
@@ -217,7 +235,7 @@ impl Mcp {
         done(link(&a.server)?.ask(Op::Logs { unit: a.dienst }).await)
     }
 
-    #[tool(description = "Startet, stoppt oder startet einen Dienst neu, oder ändert seinen Autostart. Der Nutzer muss das bestätigen.", annotations(destructive_hint = true))]
+    #[tool(description = "Startet, stoppt oder startet einen Dienst neu, oder ändert seinen Autostart. RustRack fragt den Nutzer, wenn er das nicht freigegeben hat.", annotations(destructive_hint = true))]
     async fn dienst_steuern(&self, stop: CancellationToken, Parameters(a): Parameters<UnitActionArg>) -> Out {
         let (action, text) = match a.aktion.as_str() {
             "start" => (Action::Start, "starten"),
@@ -228,7 +246,7 @@ impl Mcp {
             _ => return Err("aktion muss start, stop, restart, enable oder disable sein".into()),
         };
         let l = link(&a.server)?;
-        self.confirm(&stop, tf!("{}: Dienst „{}“ {}", a.server, visible(&a.dienst, 200), t(text))).await?;
+        self.confirm(Kind::Service, &stop, tf!("{}: Dienst „{}“ {}", a.server, visible(&a.dienst, 200), t(text))).await?;
         done(l.ask(Op::ServiceAction { unit: a.dienst, action }).await)
     }
 
@@ -248,11 +266,11 @@ impl Mcp {
         l.logged(FileAction::Open, std::slice::from_ref(&a.pfad), None, r).await.map_err(|e| format!("{e:#}"))
     }
 
-    #[tool(description = "Schreibt eine Textdatei auf den Server und ersetzt ihren bisherigen Inhalt. Der Nutzer muss das bestätigen.", annotations(destructive_hint = true))]
+    #[tool(description = "Schreibt eine Textdatei auf den Server und ersetzt ihren bisherigen Inhalt. RustRack fragt den Nutzer, wenn er das nicht freigegeben hat.", annotations(destructive_hint = true))]
     async fn datei_schreiben(&self, stop: CancellationToken, Parameters(a): Parameters<WriteArg>) -> Out {
         let l = link(&a.server)?;
         let text = tf!("{}: Datei „{}“ schreiben ({} Zeichen):\n{}", a.server, visible(&a.pfad, 300), a.inhalt.chars().count(), visible(&a.inhalt, 600));
-        self.confirm(&stop, text).await?;
+        self.confirm(Kind::Write, &stop, text).await?;
         let r = async {
             let mut f = l.sftp().await?.create(a.pfad.as_str()).await?;
             f.write_all(a.inhalt.as_bytes()).await?;
@@ -262,18 +280,18 @@ impl Mcp {
         l.logged(FileAction::Edit, std::slice::from_ref(&a.pfad), None, r).await.map_err(|e| format!("{e:#}"))
     }
 
-    #[tool(description = "Löscht eine Datei oder einen Ordner mit allem darin. Der Nutzer muss das bestätigen.", annotations(destructive_hint = true))]
+    #[tool(description = "Löscht eine Datei oder einen Ordner mit allem darin. RustRack fragt den Nutzer, wenn er das nicht freigegeben hat.", annotations(destructive_hint = true))]
     async fn datei_loeschen(&self, stop: CancellationToken, Parameters(a): Parameters<PathArg>) -> Out {
         let l = link(&a.server)?;
-        self.confirm(&stop, tf!("{}: „{}“ endgültig löschen, bei einem Ordner samt Inhalt", a.server, visible(&a.pfad, 300))).await?;
+        self.confirm(Kind::Delete, &stop, tf!("{}: „{}“ endgültig löschen, bei einem Ordner samt Inhalt", a.server, visible(&a.pfad, 300))).await?;
         let r = async { sftp::delete(&*l.sftp().await?, &a.pfad).await };
         l.logged(FileAction::Delete, std::slice::from_ref(&a.pfad), None, r).await.map(|()| "Gelöscht.".into()).map_err(|e| format!("{e:#}"))
     }
 
-    #[tool(description = "Führt einen Shell-Befehl als der angemeldete Linux-User aus. Der Nutzer muss jeden Befehl bestätigen.", annotations(destructive_hint = true))]
+    #[tool(description = "Führt einen Shell-Befehl als der angemeldete Linux-User aus. RustRack fragt den Nutzer, wenn er das nicht freigegeben hat.", annotations(destructive_hint = true))]
     async fn befehl_ausfuehren(&self, stop: CancellationToken, Parameters(a): Parameters<CommandArg>) -> Out {
         let l = link(&a.server)?;
-        self.confirm(&stop, tf!("{}: Befehl ausführen:\n{}", a.server, visible(&a.befehl, 1500))).await?;
+        self.confirm(Kind::Command, &stop, tf!("{}: Befehl ausführen:\n{}", a.server, visible(&a.befehl, 1500))).await?;
         match tokio::time::timeout(Duration::from_secs(120), l.run(&a.befehl, MAX_TEXT)).await {
             Ok(r) => r.map_err(|e| format!("{e:#}")),
             Err(_) => Err("Der Befehl lief länger als zwei Minuten, die Verbindung zu ihm wurde getrennt.".into()),
@@ -287,7 +305,8 @@ impl ServerHandler for Mcp {
         let me = Implementation::new("RustRack", env!("CARGO_PKG_VERSION"));
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build()).with_server_info(me).with_instructions(
             "Verwaltet Linux-Server über das RustRack-Fenster des Nutzers. Zuerst server_auflisten aufrufen. Aktionen, die etwas \
-             verändern, muss der Nutzer im Fenster erlauben; bei einer Ablehnung nicht erneut versuchen.",
+             verändern, muss der Nutzer im Fenster erlauben, wenn er sie nicht in den Einstellungen freigegeben hat; bei einer \
+             Ablehnung nicht erneut versuchen.",
         )
     }
 }
@@ -558,9 +577,28 @@ mod tests {
         let user = async {
             let _ = rx.next().await.unwrap().answer.send(false);
         };
-        let (r, ()) = tokio::join!(mcp.confirm(&stop, "Test".into()), user);
+        let (r, ()) = tokio::join!(mcp.confirm(Kind::Command, &stop, "Test".into()), user);
         assert!(r.unwrap_err().contains("abgelehnt"));
         assert!(link("gibt es nicht").is_err());
+    }
+
+    /// Nimmt eine Art, die kein anderer Test benutzt: `FREE` gilt für alle, die gleichzeitig laufen.
+    #[tokio::test]
+    async fn only_what_the_user_freed_goes_without_a_question() {
+        let (tx, mut rx) = unbounded();
+        let (mcp, stop) = (Mcp::new(tx), CancellationToken::new());
+        FREE.lock().unwrap().insert(Kind::Service);
+        assert!(mcp.confirm(Kind::Service, &stop, "frei".into()).await.is_ok());
+        assert!(rx.try_recv().is_err(), "es kam trotzdem eine Frage");
+        FREE.lock().unwrap().remove(&Kind::Service);
+        for kind in [Kind::Service, Kind::Delete] {
+            let user = async {
+                use futures::StreamExt;
+                let _ = rx.next().await.unwrap().answer.send(false);
+            };
+            let (r, ()) = tokio::join!(mcp.confirm(kind, &stop, "gefragt".into()), user);
+            assert!(r.is_err());
+        }
     }
 
     #[tokio::test]
@@ -583,12 +621,12 @@ mod tests {
             assert_eq!(end.read(&mut [0; 8]).await.unwrap(), 0);
             q.answer.closed().await;
         };
-        let (r, ()) = tokio::join!(mcp.confirm(&stop, "Test".into()), leave);
+        let (r, ()) = tokio::join!(mcp.confirm(Kind::Command, &stop, "Test".into()), leave);
         assert!(r.is_err());
         // Einzelne Anfrage zurückgezogen, Antwort kommt zu spät
         let mcp = Mcp::new(unbounded().0);
         stop.cancel();
-        assert_eq!(mcp.confirm(&stop, "Test".into()).await.unwrap_err(), "abgebrochen");
+        assert_eq!(mcp.confirm(Kind::Command, &stop, "Test".into()).await.unwrap_err(), "abgebrochen");
     }
 
     #[tokio::test]

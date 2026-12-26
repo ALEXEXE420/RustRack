@@ -329,6 +329,7 @@ impl App {
     }
 
     fn start_mcp(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        *mcp::FREE.lock().unwrap() = self.store.mcp_free.clone();
         let (serving, mut questions) = mcp::serve();
         self.mcp = Some(serving);
         cx.spawn_in(window, async move |this, cx| {
@@ -853,6 +854,38 @@ impl App {
             )
     }
 
+    /// Schalter je Art der Aktion: an heißt, der Assistent darf sie ohne Nachfrage.
+    fn free_view(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
+        use mcp::Kind::*;
+        let small = |t: &'static str| div().text_size(pt(12.5)).text_color(p.text_secondary).child(t);
+        let rows = [
+            ("free-command", Command, t("Befehle ausführen")),
+            ("free-write", Write, t("Dateien schreiben und ersetzen")),
+            ("free-delete", Delete, t("Dateien und Ordner löschen")),
+            ("free-service", Service, t("Dienste starten, stoppen und Autostart ändern")),
+            ("free-process", Process, t("Prozesse beenden")),
+        ];
+        let free = &self.store.mcp_free;
+        v_flex()
+            .gap(px(10.))
+            .child(div().text_size(pt(13.)).child(t("Ohne Nachfrage erlauben")))
+            .child(small(t("Gilt für alle verbundenen Server und alle Assistenten.")))
+            .children(rows.map(|(id, kind, text)| {
+                label_switch(id, free.contains(&kind), text, p).on_click(cx.listener(move |this, _, _, cx| {
+                    let free = &mut this.store.mcp_free;
+                    if !free.remove(&kind) {
+                        free.insert(kind);
+                    }
+                    *mcp::FREE.lock().unwrap() = free.clone();
+                    this.save();
+                    cx.notify();
+                }))
+            }))
+            .when(free.contains(&Command), |d| {
+                d.child(notice(L::TriangleAlert, p.warn, t("Mit einem Befehl geht alles, was der angemeldete Account darf, auch Löschen und Dienste stoppen. Die anderen Schalter halten das nicht auf."), p))
+            })
+    }
+
     fn set_assistant(&mut self, i: usize, on: bool, cx: &mut Context<Self>) {
         let Some(a) = self.assistants.0.get(i) else { return };
         let note = match a.set(on) {
@@ -870,7 +903,7 @@ impl App {
         let mcp = card(p)
             .child(title(t("KI-Assistenten (MCP)")))
             .child(small(
-                t("Ein KI-Assistent, zum Beispiel Claude, ChatGPT, Grok oder Gemini, kann deine verbundenen Server ansehen und steuern, solange RustRack offen ist. Er hat nur die Rechte des angemeldeten Accounts und sieht keine Passwörter. Alles, was etwas verändert, musst du hier jedes Mal erlauben.")
+                t("Ein KI-Assistent, zum Beispiel Claude, ChatGPT, Grok oder Gemini, kann deine verbundenen Server ansehen und steuern, solange RustRack offen ist. Er hat nur die Rechte des angemeldeten Accounts und sieht keine Passwörter. Ansehen und Lesen geht ohne Nachfrage. Alles, was etwas verändert, musst du erlauben: jedes Mal, oder du gibst es unten frei.")
                     .into(),
             ))
             .child(label_switch("mcp", self.store.mcp, t("Assistenten erlauben"), p).on_click(cx.listener(|this, _, window, cx| {
@@ -885,7 +918,7 @@ impl App {
                 }
                 cx.notify();
             })))
-            .when(self.store.mcp, |d| d.child(self.assistants_view(p, cx)));
+            .when(self.store.mcp, |d| d.child(self.free_view(p, cx)).child(self.assistants_view(p, cx)));
         let state: SharedString = match &self.update {
             _ if update::addon_dir().is_some() => t("Updates für dieses Add-on kommen über Rusty-Files: Einstellungen › Add-ons.").into(),
             _ if !update::configured() => t("Für Updates ist noch kein GitHub-Repo eingetragen.").into(),
