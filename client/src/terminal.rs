@@ -158,6 +158,38 @@ async fn service(link: Link, unit: String, grid: Grid, mut rx: mpsc::UnboundedRe
     }
 }
 
+/// Was das Mausrad bewirkt
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Wheel {
+    /// Das Programm will das Rad selbst, z. B. Codex, htop oder vim mit Maus
+    Report,
+    /// Vollbild-Programme wie less und nano haben keinen Verlauf: das Rad bewegt dort den Cursor
+    Arrows,
+    /// Im Verlauf der Konsole blättern
+    History,
+}
+
+fn wheel(mode: TermMode) -> Wheel {
+    if mode.intersects(TermMode::MOUSE_MODE) {
+        Wheel::Report
+    } else if mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL) {
+        Wheel::Arrows
+    } else {
+        Wheel::History
+    }
+}
+
+/// Meldung an das Programm: Das Rad drehte sich über dieser Zelle (ab 0 gezählt).
+fn wheel_report(mode: TermMode, up: bool, col: usize, row: usize, m: &Modifiers) -> Vec<u8> {
+    let button = if up { 64u8 } else { 65 } + if m.shift { 4 } else { 0 } + if m.alt { 8 } else { 0 } + if m.control { 16 } else { 0 };
+    if mode.contains(TermMode::SGR_MOUSE) {
+        return format!("\x1b[<{button};{};{}M", col + 1, row + 1).into_bytes();
+    }
+    // Die alte Schreibweise hat je Wert ein Byte und reicht deshalb nur bis Spalte 223
+    let byte = |n: usize| 33 + n.min(222) as u8;
+    vec![0x1b, b'[', b'M', 32 + button, byte(col), byte(row)]
+}
+
 /// Strg+C, Strg+D, Strg+Z und Strg+\ würden in einem Dienst den ganzen Server beenden oder anhalten. Dafür gibt es „Stoppen“.
 fn harmless(data: &[u8]) -> bool {
     !matches!(data, [3 | 4 | 26 | 28])
@@ -350,24 +382,35 @@ impl Terminal {
     }
 
     fn on_wheel(&mut self, ev: &ScrollEvent, cx: &mut Context<Self>) {
-        self.scroll_rest += match ev.delta {
+        let mode = *self.term.mode();
+        // Wo niemand tippen darf oder nichts mehr läuft, kommt auch vom Rad nichts an
+        let wheel = if self.can_type { wheel(mode) } else { Wheel::History };
+        let lines = match ev.delta {
             ScrollDelta::Lines(p) => p.y * 3.,
             ScrollDelta::Pixels(p) => p.y / self.cell.height,
         };
-        let lines = self.scroll_rest.trunc();
-        self.scroll_rest -= lines;
-        let n = lines as i32;
+        // Programme gehen je Meldung selbst eine oder mehrere Zeilen weiter: eine Meldung je Zeile, die Windows vorgibt (meist drei je Raste)
+        self.scroll_rest += if wheel == Wheel::Report { lines / 3. } else { lines };
+        // Eine Raste kommt in Bruchteilen an, die zusammen knapp unter der ganzen Zahl liegen können
+        let steps = (self.scroll_rest + 0.01_f32.copysign(self.scroll_rest)).trunc();
+        self.scroll_rest -= steps;
+        let n = steps as i32;
         if n == 0 {
             return;
         }
-        if self.term.mode().contains(TermMode::ALT_SCREEN) {
-            // Programme wie less und nano haben keinen Verlauf: das Rad bewegt dort den Cursor
-            let app = self.term.mode().contains(TermMode::APP_CURSOR);
-            let key = if n > 0 { "up" } else { "down" };
-            let one = keys::terminal_bytes(key, &Modifiers::default(), app).unwrap_or_default();
-            self.send(one.repeat(n.unsigned_abs() as usize));
-        } else {
-            self.term.scroll_display(Scroll::Delta(n));
+        let times = n.unsigned_abs() as usize;
+        match wheel {
+            Wheel::Report => {
+                let (at, _) = self.cell_at(ev.position);
+                let row = at.line.0 + self.term.grid().display_offset() as i32;
+                self.send(wheel_report(mode, n > 0, at.column.0, row as usize, &ev.modifiers).repeat(times));
+            }
+            Wheel::Arrows => {
+                let key = if n > 0 { "up" } else { "down" };
+                let one = keys::terminal_bytes(key, &Modifiers::default(), mode.contains(TermMode::APP_CURSOR)).unwrap_or_default();
+                self.send(one.repeat(times));
+            }
+            Wheel::History => self.term.scroll_display(Scroll::Delta(n)),
         }
         cx.notify();
     }
@@ -629,5 +672,34 @@ impl Render for Terminal {
                         }),
                 )
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Config, Grid, Modifiers, Processor, Replies, Term, TermMode, Wheel, wheel, wheel_report};
+
+    fn mode_after(bytes: &[u8]) -> TermMode {
+        let mut term = Term::new(Config::default(), &Grid { cols: 80, rows: 24 }, Replies::default());
+        let mut parser: Processor = Processor::new();
+        parser.advance(&mut term, bytes);
+        *term.mode()
+    }
+
+    #[test]
+    fn the_wheel_goes_where_the_program_wants_it() {
+        assert_eq!(wheel(mode_after(b"")), Wheel::History);
+        // less und nano
+        assert_eq!(wheel(mode_after(b"\x1b[?1049h")), Wheel::Arrows);
+        // Vollbild, aber ausdrücklich keine Pfeiltasten
+        assert_eq!(wheel(mode_after(b"\x1b[?1049h\x1b[?1007l")), Wheel::History);
+        // So startet Codex 0.180; mit Pfeiltasten blätterte es durch die alten Eingaben
+        let codex = mode_after(b"\x1b[?1049h\x1b[?1007l\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h");
+        assert_eq!(wheel(codex), Wheel::Report);
+        assert_eq!(wheel_report(codex, true, 19, 9, &Modifiers::default()), b"\x1b[<64;20;10M");
+        assert_eq!(wheel_report(codex, false, 0, 0, &Modifiers::control()), b"\x1b[<81;1;1M");
+        assert_eq!(wheel_report(mode_after(b"\x1b[?1000h"), true, 0, 300, &Modifiers::default()), [0x1b, b'[', b'M', 96, 33, 255]);
+        // Danach ist alles wie vorher
+        assert_eq!(wheel(mode_after(b"\x1b[?1049h\x1b[?1000h\x1b[?1000l\x1b[?1049l")), Wheel::History);
     }
 }
